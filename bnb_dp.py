@@ -41,7 +41,6 @@ STEP 2 - TWO EXACT ALGORITHMS (both are explained in detail next to their code b
     * dp_backward     : the same DP written as in-class (backward Bellman recursion, stage tables).
     * branch_and_bound: solve LP relaxations, branch on fractional doses, prune with bounds.  
                         Options switch our extensions on or off; show_tree=True prints the tree.
-    * weighted_sum    : the weighted-sum method for two objectives (doses, tumour cap).
 
 GLOSSARY (terms you will see in the comments)
     feasible        : satisfies every constraint.
@@ -501,26 +500,3 @@ def dp_count_optimal(K, p=DEFAULT):
         if ways[n] > 0:
             return n, int(ways[n])
     return None, 0
-
-
-# =========================================================================================
-# PART 4.  TWO OBJECTIVES: THE WEIGHTED-SUM METHOD (From Class Content)
-# =========================================================================================
-# Objectives: f1 = number of doses, f2 = largest allowed tumour size.  They conflict: a lower cap
-# needs more doses.  For n doses the lowest cap that can be held is S0 * A^(K-1) * (1-RF)^n (checked by
-# bisection on the DP in run_level1_project.py), so the efficient (Pareto-optimal) points are known.
-# The weighted sum minimises  w1*f1 + (1-w1)*f2  and says the objectives must first be scaled to a
-# similar size; here each is divided by its largest value.  We sweep w1 and record which point wins.
-# A point that wins for NO weight lies on a non-convex part of the front, which the weighted sum cannot
-# reach (the epsilon-constraint method used in run_level1_project.py can).
-def weighted_sum(K=52, p=DEFAULT, n_range=range(18, 24), weights=None):
-    """Return (doses, lowest_cap, winners) where winners[n] lists the weights w1 for which n doses is best."""
-    weights = np.linspace(0.0, 1.0, 101) if weights is None else weights
-    n = np.array(list(n_range), float)
-    cap = p["S0"] * p["A"] ** (K - 1) * (1 - p["RF"]) ** n
-    f1, f2 = n / n.max(), cap / cap.max()               # scale to comparable size
-    winners = {}
-    for w in weights:
-        i = int(np.argmin(w * f1 + (1 - w) * f2))
-        winners.setdefault(int(n[i]), []).append(round(float(w), 2))
-    return n, cap, winners
