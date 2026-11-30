@@ -1,6 +1,6 @@
 """
 ===========================================================================================
- level1_exponential.py - the problem as a MILP solved by a GENERAL-PURPOSE solver (HiGHS)
+ exponential.py - the problem as a MILP solved by a GENERAL-PURPOSE solver (HiGHS)
 ===========================================================================================
 LEVEL 1 - Chemotherapy dose scheduling, exponential tumour growth, binary doses.
 (Model from Braeutigam 2024, Comput. Ind. Eng. 191:110078, eqs. 1-5, Section 3.)
@@ -35,7 +35,7 @@ GLOSSARY
                   means little searching is needed; a WEAK one means a lot of searching.
   big-M    : a trick to switch a constraint "on/off" with a binary variable and a large constant M.
              The larger M is, the weaker the LP relaxation.
-Run:  python3 level1_exponential.py
+Run:  python3 exponential.py
 ===========================================================================================
 """
 import itertools, math, time
