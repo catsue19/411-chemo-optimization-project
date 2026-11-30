@@ -37,9 +37,8 @@ STEP 1 - THE LOG TRANSFORM (why the problem becomes easy to handle)
         so far - not on WHEN they were given.  This single fact makes dynamic programming work.
 
 STEP 2 - TWO EXACT ALGORITHMS (both are explained in detail next to their code below)
-    * dp_solve        : dynamic programming over the state (k, n)  (forward table of reachable states).
-    * dp_backward     : the same DP written as in-class (backward Bellman recursion, stage tables).
-    * branch_and_bound: solve LP relaxations, branch on fractional doses, prune with bounds.  
+    * dp_backward     : backward Bellman recursion with stage tables.
+    * branch_and_bound: solve LP relaxations, branch on fractional doses, prune with bounds.
                         Options switch our extensions on or off; show_tree=True prints the tree.
 
 GLOSSARY (terms you will see in the comments)
@@ -336,7 +335,7 @@ def branch_and_bound(K, p=DEFAULT, use_ceil=True, warm_start=True, select="best"
 
 
 # =========================================================================================
-# PART 3.  DYNAMIC PROGRAMMING
+# PART 3.  DYNAMIC PROGRAMMING (BACKWARD BELLMAN RECURSION)
 # =========================================================================================
 #
 # THE IDEA (read this first)
@@ -348,97 +347,32 @@ def branch_and_bound(K, p=DEFAULT, use_ceil=True, warm_start=True, select="best"
 #   Our problem: stages are the periods k = 1..K.  From the log formula
 #       y[k] = ln S0 + (k-1) ln A - lam * n   (n = doses given so far)
 #   the tumour size after period k is fixed once we know (k, n).  So the STATE is the pair
-#   (k, n) - we do not need to remember WHICH weeks the doses were given.
+#   (k, n_prev) - we do not need to remember WHICH weeks the doses were given.
 #
-#   Define the table      reach[k][n] = True  if  some allowed schedule for periods 1..k uses
-#                                               exactly n doses and respects the size limits.
-#   RECURSION (how one stage is built from the previous one):
-#       to be at (k, n) we either
-#           gave NO dose in period k  -> we were at (k-1, n)     (n unchanged), or
-#           gave a dose in period k   -> we were at (k-1, n-1)   (one more dose),
-#       and the new state (k, n) must itself satisfy ln S_MIN <= y(k, n) <= ln S_TOL.
-#       so   reach[k][n] = allowed(k, n)  AND  ( reach[k-1][n]  OR  reach[k-1][n-1] ).
-#   ANSWER: the smallest n with reach[K][n] = True.
-#   BACKTRACKING: walk backwards from (K, n_best) to recover WHICH weeks had a dose.
+#   Mapping to the stagecoach problem from class:
+#     stage n            <->  period k = 1..K                (the stagecoach has 4 stages, we have K)
+#     state s            <->  n_prev = doses given BEFORE period k.  Together with k it fixes the tumour
+#                             size S0*A^(k-1)*(1-RF)^n_prev, so the past matters only through (k, n_prev):
+#                             the MARKOVIAN property.
+#     decision x_n       <->  x = 0 (no dose) or 1 (dose) in period k
+#     immediate cost C   <->  x   (one dose; multiply by P for money)
+#     f_n(s, x_n)        <->  f_k(n_prev, x) = x + f*_{k+1}(n_prev + x)                Bellman's principle
+#     f*_n(s)            <->  f*_k(n_prev) = min over allowed x of f_k(n_prev, x)
+#     last stage         <->  f*_{K+1}(.) = 0                  nothing left to pay (f*_5(J) = 0)
+#     an impossible move <->  cost = infinity (the tumour would leave [S_MIN, S_TOL])
+#   The answer is f*_1(0) = the minimum number of doses from the initial tumour.
 #
-#   Work needed: the table has K x (K+1) entries and each is a constant-time check, so the
-#   cost grows like K^2 - tiny compared with the 2^K schedules brute force would examine.
-#   Unlike branch-and-bound, DP does not search a tree and never needs an LP: it just fills
-#   in a table.  Because every state is considered, the result is a GLOBAL optimum.
+#   Work needed: there are at most K*(K+1)/2 states and each evaluates two choices (x in {0, 1}),
+#   so the cost grows like K^2 - tiny compared with the 2^K schedules brute force would examine.
+#   Unlike branch-and-bound, DP does not search a tree and never needs an LP: it fills in
+#   stage tables backward and then walks forward along the optimal policy x*_k(s).
 # -----------------------------------------------------------------------------------------
-def dp_solve(K, p=DEFAULT, keep_table=False):
-    """Exact dynamic program (see the explanation above).
-    keep_table=True also returns the whole reach[k][n] table, for analysis and plotting."""
-    lam = -math.log(1 - p["RF"])
-    lnA = math.log(p["A"])
-    lnS0 = math.log(p["S0"])
-    # allowed range of y; the 1e-12 tolerates floating-point rounding exactly on a limit
-    zL, zU = math.log(p["S_MIN"]) - 1e-12, math.log(p["S_TOL"]) + 1e-12
-    t0 = time.perf_counter()
-
-    n_idx = np.arange(K + 1)                       # all possible dose counts 0..K (as an array)
-
-    def allowed(k):
-        """For period index k (0-based, so k = 0 is week 1): a boolean array over n telling
-        whether the state (k, n) respects the size limits.  Uses y(k, n) = ln S0 + k ln A - lam n."""
-        y = lnS0 + k * lnA - lam * n_idx
-        return (y >= zL) & (y <= zU)
-
-    reach = np.zeros((K, K + 1), dtype=bool)       # reach[k][n]: see explanation above
-    # ---- first period: either no dose (n = 0) or one dose (n = 1) ----
-    ok0 = allowed(0)
-    reach[0, 0] = ok0[0]
-    reach[0, 1] = ok0[1]
-    # ---- later periods: apply the recursion to ALL n at once with array operations ----
-    for k in range(1, K):
-        r = reach[k - 1]                           # which counts were reachable one period ago
-        nxt = r.copy()                             # "no dose in period k": n stays the same
-        nxt[1:] |= r[:-1]                          # "dose in period k":    n-1 becomes n   (shift by one)
-        reach[k] = nxt & allowed(k)                # keep only the states that respect the size limits
-
-    # ---- read off the answer: the smallest dose count reachable at the last period ----
-    good = np.where(reach[K - 1])[0]
-    if good.size == 0:                             # no n works -> the instance is INFEASIBLE
-        return dict(doses=None, X=None, time=time.perf_counter() - t0,
-                    states=int(reach.sum()), table=reach if keep_table else None)
-    n = int(good[0])
-
-    # ---- backtracking: recover one optimal schedule ----
-    X = [0] * K
-    m = n                                          # doses still to place, going backwards in time
-    for k in range(K - 1, 0, -1):
-        # If the state (k-1, m-1) is reachable we may place a dose in period k.  Preferring this
-        # pushes doses as LATE as possible, which matches the paper's "dose only when forced".
-        if m >= 1 and reach[k - 1, m - 1]:
-            X[k] = 1
-            m -= 1
-    X[0] = m                                       # whatever is left (0 or 1 dose) belongs to period 1
-    return dict(doses=n, X=X, time=time.perf_counter() - t0,
-                states=int(reach.sum()),           # how many (k, n) states were reachable
-                table=reach if keep_table else None)
-
-
-# -----------------------------------------------------------------------------------------
-# THE SAME DP WRITTEN IN THE WAY FROM CLASS CONTENT (backward recursion with one table per stage)
-# -----------------------------------------------------------------------------------------
-# dp_solve above works FORWARD and only records which states are reachable.  In class, we instead
-# works BACKWARD from the last stage with Bellman's principle, and keeps a COST table per stage
-# (the stagecoach tables).  Both give the same optimum.  Mapping to the stagecoach problem:
-#   stage n            <->  period k = 1..K                (the stagecoach has 4 stages, we have K)
-#   state s            <->  n_prev = doses given BEFORE period k.  Together with k it fixes the tumour
-#                           size S0*A^(k-1)*(1-RF)^n_prev, so the past matters only through (k, n_prev):
-#                           the MARKOVIAN property.
-#   decision x_n       <->  x = 0 (no dose) or 1 (dose) in period k
-#   immediate cost C   <->  x   (one dose; multiply by P for money)
-#   f_n(s, x_n)        <->  f_k(n_prev, x) = x + f*_{k+1}(n_prev + x)                Bellman's principle
-#   f*_n(s)            <->  f*_k(n_prev) = min over allowed x of f_k(n_prev, x)
-#   last stage         <->  f*_{K+1}(.) = 0                  nothing left to pay (f*_5(J) = 0)
-#   an impossible move <->  cost = infinity (the tumour would leave [S_MIN, S_TOL])
-# The answer is f*_1(0) = the minimum number of doses from the initial tumour.
 def dp_backward(K, p=DEFAULT, verbose=False):
-    """Backward-recursion DP.  verbose=True prints one table per stage:  s | x=0 | x=1 | f*(s) | x*
-    exactly like the stagecoach tables in from class ("0 or 1" marks a tie, i.e. two optimal choices).
-    Returns dict(doses, X); same optimum as dp_solve (checked in analyze_solution_and_performance.py)."""
+    """Backward-recursion DP (Bellman recursion and stage tables).
+    verbose=True prints one table per stage:  s | x=0 | x=1 | f*(s) | x*
+    exactly like the stagecoach tables in class ("0 or 1" marks a tie between two optimal choices).
+    Returns dict(doses, X, time, states)."""
+    t0 = time.perf_counter()
     lam, lnA, lnS0 = -math.log(1 - p["RF"]), math.log(p["A"]), math.log(p["S0"])
     zL, zU = math.log(p["S_MIN"]) - 1e-12, math.log(p["S_TOL"]) + 1e-12
 
@@ -452,11 +386,13 @@ def dp_backward(K, p=DEFAULT, verbose=False):
     for n in range(K + 1):
         f[K + 1][n] = 0.0                              # terminal condition f*_{K+1} = 0
     tables = {}
+    states = 0
     for k in range(K, 0, -1):                          # BACKWARD: stage K first, stage 1 last
         rows = []
         for n in range(0, k):                          # at most k-1 doses can precede period k
             if k > 1 and not ok(k - 1, n):
                 continue                               # this state cannot occur: limits already violated
+            states += 1
             opts = [x + f[k + 1][n + x] if ok(k, n + x) else INF for x in (0, 1)]   # immediate + future cost
             f[k][n] = min(opts)
             best_x[k][n] = None if f[k][n] == INF else (0 if opts[0] <= opts[1] else 1)
@@ -471,17 +407,19 @@ def dp_backward(K, p=DEFAULT, verbose=False):
             for n, a0, a1, fs, xs in tables[k]:
                 print("  %16d | %s | %s | %7s | %s" % (n, fmt(a0), fmt(a1), "inf" if fs == INF else int(fs), xs))
     if f[1][0] == INF:
-        return dict(doses=None, X=None)                # infeasible instance
+        return dict(doses=None, X=None, time=time.perf_counter() - t0, states=states)
     X, n = [], 0                                       # walk FORWARD through the optimal policy
     for k in range(1, K + 1):
-        x = best_x[k][n]; X.append(x); n += x
-    return dict(doses=int(f[1][0]), X=X)
+        x = best_x[k][n]
+        X.append(x)
+        n += x
+    return dict(doses=int(f[1][0]), X=X, time=time.perf_counter() - t0, states=states)
 
 
 def dp_count_optimal(K, p=DEFAULT):
     """Count HOW MANY different schedules attain the optimum (global optima are not unique).
-    Same table as dp_solve, but instead of True/False we count the number of ways to reach each state:
-        ways[k][n] = allowed(k, n) * ( ways[k-1][n] + ways[k-1][n-1] ).
+    Counts the number of ways to reach each cumulative dose count n at the final stage K:
+        ways[n] = allowed(k, n) * ( ways[n] + ways[n-1] ).
     Python integers (dtype=object) are used so large counts never overflow."""
     lam = -math.log(1 - p["RF"]); lnA = math.log(p["A"]); lnS0 = math.log(p["S0"])
     zL, zU = math.log(p["S_MIN"]) - 1e-12, math.log(p["S_TOL"]) + 1e-12
