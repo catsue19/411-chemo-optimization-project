@@ -2,7 +2,7 @@
 ===========================================================================================
  run_project.py - main script that runs our project experiments
 ===========================================================================================
-Runs four experiments and saves the output files into results :
+Runs four experiments and saves the output files into results/ :
   1. VALIDATION   : checks that our solvers match brute force for K = 2..18.
   2. SCALABILITY  : measures runtime, nodes, and states as horizon K grows from 4 to 300,
                     comparing our backward DP, three B&B setups, and two HiGHS MILP models.
@@ -18,7 +18,7 @@ B&B SETUPS TESTED (see bnb_dp.py for details):
   A  best-first, NO ceiling cut, cold start  : plain textbook style (slowest)
   B  depth-first, ceiling cut, cold start    : ceiling cut alone speeds things up a lot
   C  best-first, ceiling cut, warm start     : heuristic starting guess + cut -> proves best
-                                               answer right at the root node[cite: 1, 3]
+                                               answer right at the root node
 ===========================================================================================
 """
 import itertools
@@ -33,7 +33,6 @@ import pandas as pd
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from bnb_dp import DEFAULT, branch_and_bound, dp_backward, feasible, heuristic, simulate
-import exponential as paper      # comparison MILP models (Big-M and log) using HiGHS
 
 OUT = os.path.join(HERE, "results")
 os.makedirs(OUT, exist_ok=True)
@@ -75,7 +74,7 @@ assert (val.drop(columns="K").nunique(axis=1) == 1).all(), "solvers disagree"
 print("validation: all solvers agree with brute force for K = 2..18")
 
 # ---------------------------------------------------------------- 2. scalability & feature check
-# Testing with features turned off/on ("ablation") shows how much each trick helps[cite: 3].
+# Testing with features turned off/on ("ablation") shows how much each trick helps.
 Ks = [4, 8, 12, 16, 20, 24, 28, 32, 40, 52, 75, 100, 150, 200, 300]
 rows = []
 for K in Ks:
@@ -94,18 +93,10 @@ for K in Ks:
         r["%s_nodes" % name] = res["nodes"]
         r[name + "_proved"] = res["proved"]
         r[name + "_doses"] = res["doses"]
-    if K <= 28:                                       # Big-M MILP gets too slow past ~K=28
-        res, t = paper.milp_bigM(K, time_limit=20)
-        r["bigM_time"] = t
-        r["bigM_proved"] = (res.status == 0)
-        r["bigM_doses"] = paper.doses(res, K)
-    res, t = paper.milp_log(K, time_limit=60)
-    r["logMILP_time"] = t
-    r["logMILP_doses"] = paper.doses(res, K)
     rows.append(r)
     print("K=%d done" % K, flush=True)
 sc = pd.DataFrame(rows)
-sc.to_csv(os.path.join(OUT, "scalability_level1.csv"), index=False)
+sc.to_csv(os.path.join(OUT, "scalability.csv"), index=False)
 # Check that every solver that finished matches the exact DP optimum
 for col in [c for c in sc.columns if c.endswith("_doses") and c != "doses"]:
     ok = sc[col].isna() | (sc[col] == sc["doses"])
@@ -114,7 +105,7 @@ print(sc.round(4).to_string())
 
 # ---------------------------------------------------------------- 3. trade-off between doses and tumour cap
 # Lower tumour caps S_TOL protect the patient more, but can require more doses (higher cost).
-# We test many S_TOL values at K = 52 to trace that trade-off curve (Pareto front)[cite: 3, 6].
+# We test many S_TOL values at K = 52 to trace that trade-off curve (Pareto front).
 K = 52
 par = []
 for s_tol in np.unique(np.round(np.geomspace(40, 4000, 90))):

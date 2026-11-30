@@ -18,7 +18,7 @@ THE PROBLEM
         minimise  P * (X[1] + ... + X[K])
 
     Multiplying G[k] and X[k] together makes this a mixed-integer nonlinear program (MINLP),
-    which is harder to solve than a straight-line (linear) problem[cite: 1, 14].
+    which is harder to solve than a straight-line (linear) problem.
 
 STEP 1 - THE LOG TRICK (makes the math straight-line / linear)
     Set y[k] = ln(S[k]) (natural log of tumour size).  Taking logs turns multiplication into
@@ -28,7 +28,7 @@ STEP 1 - THE LOG TRICK (makes the math straight-line / linear)
         y[k] = y[k-1] + ln(A) - lam * X[k]      for k >= 2,      lam = -ln(1 - RF)
 
     Now the equations are linear in X and y, with no G*X product and no "big-M" helper
-    constants.  The safe size limits become  ln(S_MIN) <= y[k] <= ln(S_TOL)[cite: 1].
+    constants.  The safe size limits become  ln(S_MIN) <= y[k] <= ln(S_TOL).
 
     Unrolling that formula shows something really helpful:
 
@@ -36,7 +36,7 @@ STEP 1 - THE LOG TRICK (makes the math straight-line / linear)
 
     That means the tumour size after week k only depends on WHICH week k we are in and HOW
     MANY doses n[k] we have given so far—not on WHICH specific weeks had doses.  That is
-    why dynamic programming works so cleanly here[cite: 1].
+    why dynamic programming works so cleanly here.
 
 STEP 2 - OUR TWO SOLVERS
     * dp_backward     : solves backward from the last week to the first using Bellman's rule
@@ -45,7 +45,7 @@ STEP 2 - OUR TWO SOLVERS
                         between 0 and 1, splits ("branches") on fractional doses, and cuts off
                         ("prunes") dead-end or non-improving branches.
 
-QUICK WORDS TO KNOW
+GLOSSARY
     feasible        : obeys every rule and size limit.
     incumbent       : best valid schedule found so far (an upper cap on the lowest possible cost).
     lower bound     : lowest cost a relaxed problem says is possible (a floor the true answer
@@ -56,7 +56,7 @@ QUICK WORDS TO KNOW
                       we have proven we found the true best answer.
     global optimum  : best possible answer across ALL valid schedules, not just nearby ones.
     local optimum   : best answer among close neighbours, which might still be worse than the
-                      true best answer elsewhere[cite: 1].
+                      true best answer elsewhere.
 ===========================================================================================
 """
 import heapq          # priority queue: always pops the smallest number first
@@ -354,7 +354,7 @@ def branch_and_bound(K, p=DEFAULT, use_ceil=True, warm_start=True, select="best"
 #
 #   Why it is fast: there are at most K*(K+1)/2 states and each checks two choices (0 or 1),
 #   so work grows like K^2 instead of 2^K.  We fill tables backward from week K to week 1,
-#   then walk forward using the best choice best_x at each step to read out the schedule[cite: 1, 10].
+#   then walk forward using the best choice best_x at each step to read out the schedule.
 # -----------------------------------------------------------------------------------------
 def dp_backward(K, p=DEFAULT, verbose=False):
     """Backward dynamic programming solver matching Bellman rule and tables.
