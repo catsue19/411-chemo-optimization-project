@@ -1,89 +1,91 @@
 """
 ===========================================================================================
- exponential.py - the problem as a MILP solved by a GENERAL-PURPOSE solver (HiGHS)
+ exponential.py - MILP comparison models solved with SciPy's HiGHS solver
 ===========================================================================================
-LEVEL 1 - Chemotherapy dose scheduling, exponential tumour growth, binary doses.
-(Model from Braeutigam 2024, Comput. Ind. Eng. 191:110078, eqs. 1-5, Section 3.)
+Exponential tumour growth model with yes/no (0/1) weekly chemotherapy doses, based on
+Bräutigam (2024), Computers & Industrial Engineering 191:110078, Section 3[cite: 2, 12, 15].
 
-WHAT THIS FILE IS FOR
-  bnb_dp.py contains OUR OWN algorithms (branch-and-bound and dynamic programming).
-  This file contains the "off-the-shelf" alternative: write the problem as a Mixed-Integer
-  Linear Program (MILP) and hand it to a professional solver (HiGHS, via scipy.optimize.milp).
-  It is used in the project as a COMPARISON: how does a commercial-grade solver behave on
-  (a) the paper's linearisation and (b) our log-transformed model?
+WHY THIS FILE IS HERE
+  bnb_dp.py has OUR OWN solvers (backward dynamic programming and branch-and-bound)[cite: 1].
+  This file sets up the same problem as a Mixed-Integer Linear Program (MILP) and sends it
+  to a ready-made solver (HiGHS via scipy.optimize.milp) so we can compare speeds and
+  formulations:
+    A) the paper's "big-M" straight-line rewrite of G*X   (more variables, looser bound)
+    B) our log-transformed model y = ln(S)                (fewer variables, tighter bound)[cite: 2]
 
-THE PROBLEM
-  Decision:  X[k] = 1 if a dose is given at the start of week k, else 0      (k = 1..K)
-  Dynamics:  G[k] = S0 (k=1),  G[k] = A * S[k-1] (k>1)     tumour size BEFORE dosing ("grown")
-             S[k] = G[k] * (1 - RF * X[k])                  tumour size AFTER dosing
-  Minimise:  P * sum_k X[k]                                 total drug cost
-  Subject to S_MIN <= S[k] <= S_TOL  for all k              tumour may be neither too big nor
-                                                            over-shrunk (quality-of-life limit)
+THE PROBLEM IN SIMPLE WORDS
+  Decision : X[k] = 1 if we give a dose at the start of week k, else 0   (for k = 1..K)
+  Growth   : G[k] = S0 (week 1),  G[k] = A * S[k-1] (later weeks)  size BEFORE dosing
+  After    : S[k] = G[k] * (1 - RF * X[k])                          size AFTER dosing
+  Goal     : minimise total cost  P * sum_k X[k]
+  Rules    : keep S_MIN <= S[k] <= S_TOL every week (tumour not too big, not over-shrunk)[cite: 2, 14]
 
-WHY IT IS HARD AS WRITTEN
-  S[k] = G[k] * (1 - RF * X[k]) multiplies two unknowns (G and X).  A product of two unknown
-  variables is NONLINEAR, and X is integer -> the model is a MINLP (mixed-integer nonlinear
-  program).  Solvers for MILPs are far more mature than solvers for MINLPs, so the usual trick
-  is to rewrite the model to be LINEAR.  Two ways are compared below:
-    A) the paper's "big-M" linearisation of the product G*X          (weak, slow)
-    B) a log transform  y = ln S  that makes the dynamics exactly linear   (our technique)
+WHY IT STARTS OUT TRICKY
+  S[k] = G[k] * (1 - RF * X[k]) multiplies two unknowns (G and X) while X is a 0/1 integer
+  choice—making it a mixed-integer nonlinear program (MINLP).  Linear models are easier for
+  standard solvers to handle, so we compare the paper's big-M rewrite against our log trick[cite: 2].
 
-GLOSSARY
-  MILP     : linear objective, linear constraints, some variables must be integers.
-  LP relaxation : the MILP with the integer requirement dropped (X may be 0.3, say).  It gives a
-                  bound on the true answer.  A TIGHT relaxation (bound close to the true optimum)
-                  means little searching is needed; a WEAK one means a lot of searching.
-  big-M    : a trick to switch a constraint "on/off" with a binary variable and a large constant M.
-             The larger M is, the weaker the LP relaxation.
+QUICK WORDS TO KNOW
+  MILP          : straight-line (linear) goal and rules, where some variables must be whole
+                  numbers (integers).
+  LP relaxation : same problem, but integer variables are temporarily allowed to be decimals.
+                  Gives a lower bound on the best possible answer.  A "tight" bound is close
+                  to the real answer and cuts down search; a "loose" bound is far away and
+                  makes the solver search more.
+  big-M         : a large constant used with a 0/1 switch to turn a rule on or off.  Bigger
+                  M values usually make the decimal (LP) estimate looser[cite: 2].
+
 Run:  python3 exponential.py
 ===========================================================================================
 """
-import itertools, math, time
+import itertools
+import math
+import time
 import numpy as np
 from scipy.optimize import milp, LinearConstraint, Bounds
 from scipy.sparse import lil_matrix
 
-# ---- parameters (paper, Section 3.1; fictitious drug) ----
-# S0    : initial tumour size            A     : weekly growth factor (1.5 = +50 % per week)
-# RF    : fraction killed by a dose      S_TOL : largest tumour size allowed
-# S_MIN : smallest tumour size allowed   P     : cost of one dose
+# ---- example parameters from Section 3.1 of the paper (fictitious drug) ----
+# S0    : starting tumour size             A     : weekly growth factor (1.5 = +50% per week)
+# RF    : fraction removed by a dose       S_TOL : max allowed tumour size
+# S_MIN : min allowed tumour size after   P     : cost of one dose[cite: 2, 15]
 S0, A, RF, S_TOL, S_MIN, P = 50.0, 1.5, 0.6, 500.0, 10.0, 10.0
 
 
 # =====================================================================  simulation / checks
 def simulate(X):
-    """Return tumour size after dosing S[k] for a 0/1 schedule X (original nonlinear model).
-    This is the 'ground truth' model: every schedule found by any method is re-checked with it."""
+    """Compute tumour size after dosing S[k] for a 0/1 schedule X using the original formula
+    (no logs).  Used to verify every schedule we get."""
     S = []
     for k, x in enumerate(X):
-        G = S0 if k == 0 else A * S[-1]      # grow from the previous week's size (week 1 starts at S0)
-        S.append(G * (1 - RF * x))           # a dose removes the fraction RF of the tumour
+        G = S0 if k == 0 else A * S[-1]      # grow from last week's size (or start at S0)
+        S.append(G * (1 - RF * x))           # shrink by fraction RF if a dose (x=1) is given
     return np.array(S)
 
 
 def feasible(X):
-    """True if the tumour stays inside [S_MIN, S_TOL] in every week (1e-9 = rounding tolerance)."""
+    """Return True if tumour size stays within [S_MIN, S_TOL] every week (with tiny rounding
+    tolerance 1e-9)."""
     S = simulate(X)
     return S.max() <= S_TOL + 1e-9 and S.min() >= S_MIN - 1e-9
 
 
 def heuristic(K):
-    """Paper's heuristic: give a dose only when the tumour would otherwise exceed S_TOL.
-    It is a quick, simple rule ('procrastinate until forced'); it gives a FEASIBLE schedule but
-    nothing guarantees it is the cheapest one."""
+    """Paper's simple rule: only give a dose when skipping it would push size above S_TOL.
+    Fast and valid here, but does not guarantee the lowest possible dose count."""
     X, S_prev = [], None
     for k in range(K):
         G = S0 if k == 0 else A * S_prev
-        x = 1 if G > S_TOL else 0            # forced dose: without it the size would exceed S_TOL
+        x = 1 if G > S_TOL else 0            # dose only if G would exceed S_TOL
         S_prev = G * (1 - RF * x)
         X.append(x)
     return X
 
 
 def brute_force(K):
-    """Try all 2^K schedules (only for small K) -> true optimum, used to validate the MILPs.
-    itertools.product([0,1], repeat=K) lists every 0/1 string of length K.
-    The 'sum(X) < best' test is checked first because it is cheaper than the feasibility check."""
+    """Test all 2^K possible 0/1 schedules (only practical for small K) to get the exact
+    minimum dose count for checking our models.  Checking 'sum(X) < best' first saves work
+    because counting doses is cheaper than running the full simulation."""
     best = None
     for X in itertools.product([0, 1], repeat=K):
         if (best is None or sum(X) < best) and feasible(X):
@@ -93,48 +95,44 @@ def brute_force(K):
 
 # =====================================================================  MILP A: paper's big-M
 def milp_bigM(K, time_limit=20):
-    """The paper's linearisation (its eqs 6-9).
+    """Paper's straight-line rewrite (eqs. 6-9 in Bräutigam, 2024)[cite: 2, 15].
 
-    IDEA.  Introduce R[k] = RF * X[k] * G[k]  (the amount of tumour removed by the dose).
-    Then  S[k] = G[k] - R[k]  is LINEAR.  We must force R to equal the product, using only
-    linear inequalities.  Because X is 0 or 1 there are only two cases:
-        X = 0  ->  R must be 0
-        X = 1  ->  R must be RF * G
-    The four inequalities below encode exactly that, using the known bounds
-    glo <= G <= ghi as the 'big-M' constants:
-        (6)  RF*glo*X <= R           (7)  R <= RF*ghi*X                 [R is squeezed to 0 when X = 0]
-        (8),(9)  G - R/RF  stays between glo*(1-X) and ghi*(1-X)        [R = RF*G when X = 1]
-    The weakness: with X relaxed to a fraction, these constraints allow many 'fake' combinations,
-    so the LP relaxation is loose and the solver must branch a lot.
+    IDEA: Define R[k] = RF * X[k] * G[k] (amount of tumour shrunk by a dose), so
+    S[k] = G[k] - R[k] becomes linear.  Because X[k] is 0 or 1, we use four linear
+    inequalities with min/max bounds (glo, ghi) on G[k] to force:
+        X = 0  ->  R = 0
+        X = 1  ->  R = RF * G
+    Downside: when X is relaxed to a decimal, these rules allow extra 'fake' combinations,
+    making the LP bound looser and slowing down search[cite: 2].
 
-    Variables, in one long vector:  [ X(K) | G(K) | R(K) | S(K) ]   (4K variables in total)."""
+    Variable order in one list:  [ X(K) | G(K) | R(K) | S(K) ]   (4K variables total)."""
     n = 4 * K
-    iX, iG, iR, iS = 0, K, 2 * K, 3 * K          # starting index of each block in the vector
-    rows, lb, ub = [], [], []                     # constraint k:   lb <= (row . variables) <= ub
+    iX, iG, iR, iS = 0, K, 2 * K, 3 * K          # start index of each variable group
+    rows, lb, ub = [], [], []                     # one entry per rule: lb <= (row . vars) <= ub
 
     def add(coefs, lo, hi):
-        """Store one constraint. coefs = {variable index: coefficient}; lo/hi = bounds on the sum."""
+        """Save one linear rule using {variable_index: multiplier} and lower/upper limits."""
         rows.append(coefs); lb.append(lo); ub.append(hi)
 
     for k in range(K):
-        glo = S0 if k == 0 else A * S_MIN          # smallest possible G[k] -> big-M constant
-        ghi = S0 if k == 0 else A * S_TOL          # largest possible G[k]  -> big-M constant
+        glo = S0 if k == 0 else A * S_MIN          # smallest possible G[k]
+        ghi = S0 if k == 0 else A * S_TOL          # largest possible G[k]
         if k == 0:
             add({iG + k: 1}, S0, S0)                                    # G1 = S0
         else:
-            add({iG + k: 1, iS + k - 1: -A}, 0, 0)                      # G_k = A S_{k-1}
+            add({iG + k: 1, iS + k - 1: -A}, 0, 0)                      # G_k = A * S_{k-1}
         add({iS + k: 1, iG + k: -1, iR + k: 1}, 0, 0)                   # S = G - R
-        add({iX + k: RF * glo, iR + k: -1}, -np.inf, 0)                 # (6)
-        add({iR + k: 1, iX + k: -RF * ghi}, -np.inf, 0)                 # (7)
-        add({iG + k: 1, iR + k: -1 / RF, iX + k: glo}, glo, np.inf)     # (8)
-        add({iG + k: 1, iR + k: -1 / RF, iX + k: ghi}, -np.inf, ghi)    # (9)
-    # Convert the list of constraints to a sparse matrix (most entries are zero, so sparse is efficient).
+        add({iX + k: RF * glo, iR + k: -1}, -np.inf, 0)                 # (6) lower squeeze on R
+        add({iR + k: 1, iX + k: -RF * ghi}, -np.inf, 0)                 # (7) upper squeeze on R
+        add({iG + k: 1, iR + k: -1 / RF, iX + k: glo}, glo, np.inf)     # (8) lower bound when X=1
+        add({iG + k: 1, iR + k: -1 / RF, iX + k: ghi}, -np.inf, ghi)    # (9) upper bound when X=1
+    # Convert rule list to a sparse matrix (most cells are 0, so sparse saves memory/time)
     M = lil_matrix((len(rows), n))
     for r, coefs in enumerate(rows):
         for j, a in coefs.items():
             M[r, j] = a
-    c = np.r_[np.full(K, P), np.zeros(3 * K)]            # cost vector: P for each X, 0 for the rest
-    integrality = np.r_[np.ones(K), np.zeros(3 * K)]     # 1 = integer variable (only the X's)
+    c = np.r_[np.full(K, P), np.zeros(3 * K)]            # cost: P per dose X[k], 0 on G, R, S
+    integrality = np.r_[np.ones(K), np.zeros(3 * K)]     # 1 = must be integer (only X[k])
     bounds = Bounds(np.r_[np.zeros(3 * K), np.full(K, S_MIN)],               # lower bounds
                     np.r_[np.ones(K), np.full(2 * K, 2000.0), np.full(K, S_TOL)])  # upper bounds
     t0 = time.perf_counter()
@@ -145,23 +143,25 @@ def milp_bigM(K, time_limit=20):
 
 # =====================================================================  MILP B: log transform
 def milp_log(K, time_limit=60):
-    """OUR reformulation.  Take logarithms: y[k] = ln S[k].
-    Growth multiplies by A, so ln adds ln A.  A dose multiplies by (1-RF), so ln adds ln(1-RF) = -lam.
-    Therefore
-          y[k] = y[k-1] + ln A - lam * X[k]        with  lam = -ln(1-RF) = 0.916
-    is EXACTLY LINEAR - no products, no big-M, nothing approximate.  The size limits become simple
-    bounds  ln S_MIN <= y[k] <= ln S_TOL.
-    Variables [X(K) | y(K)] (2K variables).  Its LP relaxation is tight: it equals
-    (ln S0 + (K-1) ln A - ln S_TOL)/lam  doses, and rounding that UP gives the optimum."""
+    """Our log-transformed MILP model.  Let y[k] = ln(S[k]).
+    Multiplying by A adds ln(A); multiplying by (1 - RF) adds ln(1 - RF) = -lam.
+    So:
+          y[k] = y[k-1] + ln(A) - lam * X[k]     with  lam = -ln(1 - RF)
+    is completely linear—no G*X product and no big-M constants.  Bounds become simple
+    ln(S_MIN) <= y[k] <= ln(S_TOL) with [X(K) | y(K)] (2K variables), giving a tight LP
+    bound equal to (ln(S0) + (K-1)*ln(A) - ln(S_TOL)) / lam doses[cite: 2]."""
     lam = -math.log(1 - RF)
-    M = lil_matrix((K, 2 * K)); lb = np.zeros(K); ub = np.zeros(K)
+    M = lil_matrix((K, 2 * K))
+    lb = np.zeros(K)
+    ub = np.zeros(K)
     for k in range(K):
-        M[k, K + k] = 1; M[k, k] = lam                    # y_k + lam X_k = ...
+        M[k, K + k] = 1
+        M[k, k] = lam                                      # y_k + lam * X_k = ...
         if k == 0:
-            lb[k] = ub[k] = math.log(S0)                   # y_1 + lam X_1 = ln S0
+            lb[k] = ub[k] = math.log(S0)                   # y_1 + lam * X_1 = ln(S0)
         else:
             M[k, K + k - 1] = -1
-            lb[k] = ub[k] = math.log(A)                    # y_k - y_{k-1} + lam X_k = ln A
+            lb[k] = ub[k] = math.log(A)                    # y_k - y_{k-1} + lam * X_k = ln(A)
     c = np.r_[np.full(K, P), np.zeros(K)]
     integrality = np.r_[np.ones(K), np.zeros(K)]
     bounds = Bounds(np.r_[np.zeros(K), np.full(K, math.log(S_MIN))],
@@ -173,13 +173,14 @@ def milp_log(K, time_limit=60):
 
 
 def doses(res, K):
-    """Number of doses in a solver result (None if the solver found nothing). round() removes 0.9999999 noise."""
+    """Return total doses from a solver result (or None if no solution was found).  round()
+    cleans up tiny decimal noise like 0.9999999."""
     return None if res.x is None else int(round(res.x[:K].sum()))
 
 
-# =====================================================================  demo
+# =====================================================================  quick demo
 if __name__ == "__main__":
-    # ---- 1. hand-checkable example, K = 8 ----
+    # ---- 1. small example we can check by hand, K = 8 ----
     K = 8
     res, _ = milp_log(K)
     X = np.rint(res.x[:K]).astype(int)
@@ -189,18 +190,18 @@ if __name__ == "__main__":
           int(np.argmax(S_none > S_TOL)) + 1)
     print("  S(k) with schedule:", np.round(simulate(X), 1), "feasible:", feasible(X))
 
-    # ---- 2. validation + scalability ----
-    # 'closed' is the formula-based answer: ceiling of the LP bound.  It should equal every solver's answer.
+    # ---- 2. check answers and compare speed across K ----
+    # 'closed' is the formula lower bound rounded up—it should match every solver's dose count.
     print("\n  K | brute  heuristic | log-MILP doses  time(s) | big-M MILP doses  time(s)  proved? | ln-formula")
     for K in [4, 8, 12, 16, 20, 24, 28, 32, 40, 52]:
-        bf = brute_force(K) if K <= 16 else None         # brute force explodes beyond K ~ 20
+        bf = brute_force(K) if K <= 16 else None         # brute force takes too long past K ~ 16-20
         h = sum(heuristic(K))
         rl, tl = milp_log(K)
         closed = max(0, math.ceil((math.log(S0) + (K - 1) * math.log(A) - math.log(S_TOL)) / -math.log(1 - RF) - 1e-12))
         if K <= 32:
             rb, tb = milp_bigM(K)
-            big = "%4s %9.2f %9s" % (doses(rb, K), tb, rb.status == 0)   # status 0 = proved optimal
+            big = "%4s %9.2f %9s" % (doses(rb, K), tb, rb.status == 0)   # status 0 = proven best
         else:
-            big = "   (skipped)"                          # too slow to be worth waiting for
+            big = "   (skipped)"                          # skipped because big-M is too slow here
         print("%3d | %5s %8d | %10d %10.3f | %s | %d" % (K, bf if bf is not None else "-", h,
                                                        doses(rl, K), tl, big, closed))

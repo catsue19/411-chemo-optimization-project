@@ -1,313 +1,306 @@
 """
 ===========================================================================================
- bnb_dp.py  -  Chemotherapy dose scheduling (Level 1): OUR OWN SOLVERS
- Dynamic Programming (DP)  and  LP-based Branch-and-Bound (B&B)
+ bnb_dp.py  -  Chemotherapy dose scheduling: OUR OWN SOLVERS
+ Backward Dynamic Programming (DP)  and  LP-based Branch-and-Bound (B&B)
 ===========================================================================================
 
-THE PROBLEM IN ONE PARAGRAPH
-    A tumour of size S0 grows by a factor A every period (week).  At the start of each period
-    we may give a dose (X[k] = 1) that removes a fraction RF of the tumour.  We must keep the
-    tumour size after dosing between S_MIN and S_TOL in EVERY period, and we want the FEWEST
-    doses (each dose costs P).  Writing S[k] for the size after dosing in period k and G[k] for
-    the size just before dosing:
+THE PROBLEM
+    A tumour starts at size S0 and grows by a multiplier A each week (period).  At the start
+    of each week, we choose whether to give a dose (X[k] = 1) or skip it (X[k] = 0).  A dose
+    shrinks the tumour by a fraction RF.  Every week, the tumour size after dosing must stay
+    between S_MIN and S_TOL, and we want to use as few doses as possible (each dose costs P).
+    Let S[k] be the size after dosing in week k, and G[k] be the size right before dosing:
 
-        G[1] = S0,   G[k] = A * S[k-1]          (growth)
-        S[k] = G[k] * (1 - RF * X[k])           (a dose removes a fraction RF)
-        S_MIN <= S[k] <= S_TOL                  (size limits)
-        X[k] in {0, 1}                          (a dose is given or not)
+        G[1] = S0,   G[k] = A * S[k-1]          (tumour grows between weeks)
+        S[k] = G[k] * (1 - RF * X[k])           (a dose shrinks the tumour by fraction RF)
+        S_MIN <= S[k] <= S_TOL                  (keep tumour inside safe limits every week)
+        X[k] in {0, 1}                          (yes/no decision to give a dose)
         minimise  P * (X[1] + ... + X[K])
 
-    The product G[k]*X[k] multiplies two unknowns, so as written the problem is a MINLP
-    (mixed-integer NONLINEAR program).
+    Multiplying G[k] and X[k] together makes this a mixed-integer nonlinear program (MINLP),
+    which is harder to solve than a straight-line (linear) problem[cite: 1, 14].
 
-STEP 1 - THE LOG TRANSFORM (why the problem becomes easy to handle)
-    Let y[k] = ln S[k].  Taking the natural log of the two equations above:
+STEP 1 - THE LOG TRICK (makes the math straight-line / linear)
+    Set y[k] = ln(S[k]) (natural log of tumour size).  Taking logs turns multiplication into
+    addition and subtraction:
 
-        y[1] = ln S0 - lam*X[1]
-        y[k] = y[k-1] + ln A - lam*X[k]            for k >= 2,      lam = -ln(1 - RF)
+        y[1] = ln(S0) - lam * X[1]
+        y[k] = y[k-1] + ln(A) - lam * X[k]      for k >= 2,      lam = -ln(1 - RF)
 
-    Now everything is LINEAR in (X, y).  The nonlinear term disappeared and no "big-M"
-    trick is needed.  The size limits become  ln S_MIN <= y[k] <= ln S_TOL.
+    Now the equations are linear in X and y, with no G*X product and no "big-M" helper
+    constants.  The safe size limits become  ln(S_MIN) <= y[k] <= ln(S_TOL)[cite: 1].
 
-    Unrolling the recursion gives a formula worth remembering:
+    Unrolling that formula shows something really helpful:
 
-        y[k] = ln S0 + (k-1)*ln A - lam * n[k],      n[k] = X[1] + ... + X[k]  (doses so far)
+        y[k] = ln(S0) + (k - 1) * ln(A) - lam * n[k],    n[k] = X[1] + ... + X[k]
 
-    ==> the tumour size after period k depends ONLY on k and on HOW MANY doses n[k] were given
-        so far - not on WHEN they were given.  This single fact makes dynamic programming work.
+    That means the tumour size after week k only depends on WHICH week k we are in and HOW
+    MANY doses n[k] we have given so far—not on WHICH specific weeks had doses.  That is
+    why dynamic programming works so cleanly here[cite: 1].
 
-STEP 2 - TWO EXACT ALGORITHMS (both are explained in detail next to their code below)
-    * dp_backward     : backward Bellman recursion with stage tables.
-    * branch_and_bound: solve LP relaxations, branch on fractional doses, prune with bounds.
-                        Options switch our extensions on or off; show_tree=True prints the tree.
+STEP 2 - OUR TWO SOLVERS
+    * dp_backward     : solves backward from the last week to the first using Bellman's rule
+                        and stage tables.
+    * branch_and_bound: solves relaxed linear problems where doses can temporarily be fractions
+                        between 0 and 1, splits ("branches") on fractional doses, and cuts off
+                        ("prunes") dead-end or non-improving branches.
 
-GLOSSARY (terms you will see in the comments)
-    feasible        : satisfies every constraint.
-    incumbent       : the best FEASIBLE solution found so far (an upper bound on the optimum,
-                      because we are minimising).
-    lower bound     : a number the optimum cannot go below (from a relaxation).
-    relaxation      : the same problem with some constraints loosened (here: X may be any
-                      number in [0, 1] instead of exactly 0 or 1).  It is easier to solve and its
-                      optimum is a valid lower bound for the true problem.
-    gap             : incumbent - lower bound.  Gap = 0  means the incumbent is PROVEN optimal.
-    global optimum  : the best solution over the WHOLE feasible region.
-    local optimum   : a solution no neighbour improves on (could still be beaten far away).
+QUICK WORDS TO KNOW
+    feasible        : obeys every rule and size limit.
+    incumbent       : best valid schedule found so far (an upper cap on the lowest possible cost).
+    lower bound     : lowest cost a relaxed problem says is possible (a floor the true answer
+                      cannot beat).
+    relaxation      : a loosened version of the problem where 0/1 choices can temporarily be
+                      fractions in [0, 1].  Easier to solve, and gives a valid lower bound.
+    gap             : difference between best valid schedule and lower bound.  Gap = 0 means
+                      we have proven we found the true best answer.
+    global optimum  : best possible answer across ALL valid schedules, not just nearby ones.
+    local optimum   : best answer among close neighbours, which might still be worse than the
+                      true best answer elsewhere[cite: 1].
 ===========================================================================================
 """
-import heapq          # a "priority queue" (always gives back the smallest item first)
+import heapq          # priority queue: always pops the smallest number first
 import math
 import time
 import numpy as np
-from scipy.optimize import linprog        # LP solver (HiGHS).  We only use it for LP relaxations.
-from scipy.sparse import lil_matrix       # sparse matrices: most constraint coefficients are 0
+from scipy.optimize import linprog        # solves linear programming (LP) relaxations
+from scipy.sparse import lil_matrix       # stores sparse grids where most entries are zero
 
-# Default parameters = the paper's example instance (fictitious drug).
-#   S0 initial tumour size, A growth factor per period, RF fraction removed by a dose,
-#   S_TOL maximum allowed size, S_MIN minimum allowed size after a dose, P cost of one dose.
+# Default settings from the paper's example (a test drug):
+#   S0    : starting tumour size
+#   A     : growth multiplier per period (1.5 means +50% growth per week)
+#   RF    : fraction of the tumour removed when a dose is given (0.6 means 60% removed)
+#   S_TOL : upper limit on tumour size
+#   S_MIN : lower limit on tumour size after dosing
+#   P     : cost of one dose
 DEFAULT = dict(S0=50.0, A=1.5, RF=0.6, S_TOL=500.0, S_MIN=10.0, P=10.0)
 
 
 # =========================================================================================
-# PART 1.  THE ORIGINAL (NONLINEAR) MODEL - used to CHECK every answer we produce
+# PART 1.  ORIGINAL MODEL CHECKS (ground truth without logs)
 # =========================================================================================
 def simulate(X, p=DEFAULT):
-    """Run the ORIGINAL model for a 0/1 schedule X and return the tumour sizes S[k] after dosing.
-    We deliberately do NOT use the log transform here, so this is an independent check."""
+    """Run the original formula (no logs) for a 0/1 dose list X and return tumour sizes S[k]
+    after each week's dosing.  Used as an independent check on all our solvers."""
     S = []
     for k, x in enumerate(X):
-        # size before dosing: the start value in period 1, otherwise last period's size grown by A
+        # size before dosing: S0 in week 1, or last week's size grown by A
         G = p["S0"] if k == 0 else p["A"] * S[-1]
-        # a dose (x = 1) removes the fraction RF; no dose (x = 0) leaves the tumour unchanged
+        # if x == 1, shrink by fraction RF; if x == 0, leave unchanged
         S.append(G * (1 - p["RF"] * x))
     return np.array(S)
 
 
 def feasible(X, p=DEFAULT):
-    """True if schedule X keeps S_MIN <= S[k] <= S_TOL in every period (tiny tolerance for rounding)."""
+    """Return True if schedule X stays between S_MIN and S_TOL every week (allowing tiny
+    floating-point rounding wiggle room)."""
     S = simulate(X, p)
     return bool(S.max() <= p["S_TOL"] * (1 + 1e-9) and S.min() >= p["S_MIN"] * (1 - 1e-9))
 
 
 def heuristic(K, p=DEFAULT):
-    """The paper's simple rule: 'dose only when forced', i.e. only when the untreated tumour
-    would otherwise exceed S_TOL.  Always feasible for our instance, so it is a good starting
-    incumbent for branch-and-bound.  (It is a HEURISTIC: no guarantee of optimality in general.)"""
+    """Simple rule from the paper: 'wait until forced'—only give a dose if skipping it would
+    push the tumour above S_TOL.  Quick and usually valid, but not guaranteed to be the cheapest."""
     X, prev = [], None
     for k in range(K):
         G = p["S0"] if k == 0 else p["A"] * prev
-        x = 1 if G > p["S_TOL"] else 0          # forced to dose only if the tumour would be too big
+        x = 1 if G > p["S_TOL"] else 0          # only dose if G would go over S_TOL
         prev = G * (1 - p["RF"] * x)
         X.append(x)
     return X
 
 
 def closed_form_bound(K, p=DEFAULT):
-    """Fractional number of doses needed, from the formula y[K] = ln S0 + (K-1) ln A - lam*n <= ln S_TOL
-    =>  n >= (ln S0 + (K-1) ln A - ln S_TOL) / lam.   Rounding UP gives a valid lower bound on the
-    number of doses; it is also exactly the optimal value of the LP relaxation at the B&B root."""
+    """Rough fractional dose count from y[K] = ln(S0) + (K-1)*ln(A) - lam*n <= ln(S_TOL).
+    Rounding this up gives a guaranteed floor on doses needed, and matches the LP bound at
+    the very top (root) of the branch-and-bound tree."""
     lam = -math.log(1 - p["RF"])
     return max(0.0, (math.log(p["S0"]) + (K - 1) * math.log(p["A"]) - math.log(p["S_TOL"])) / lam)
 
 
 # =========================================================================================
-# PART 2.  BRANCH-AND-BOUND
+# PART 2.  LP-BASED BRANCH-AND-BOUND
 # =========================================================================================
 #
-# THE IDEA (read this first)
-#   We want the best 0/1 vector X.  There are 2^K candidates - far too many to try one by one
-#   for big K.  Branch-and-bound explores them as a SEARCH TREE but skips whole branches:
+# HOW IT WORKS
+#   There are 2^K possible 0/1 dose schedules—way too many to check one by one when K is
+#   large.  Branch-and-bound builds a decision tree and skips whole branches that cannot help:
 #
-#       root:  no dose decided yet
-#         |-- X[j] = 0 ...      (branch: fix one variable to 0)
-#         |-- X[j] = 1 ...      (branch: fix the same variable to 1)
-#       and so on, each node fixing one more X[j].
+#       start (root): no doses fixed yet
+#         |-- X[j] = 0 ...   (try setting dose j to 0)
+#         |-- X[j] = 1 ...   (try setting dose j to 1)
+#       and so on, fixing one more dose decision at each step down the tree.
 #
-#   At each node we solve a RELAXATION: the same problem but the undecided X[j] may take any
-#   value in [0, 1].  That is an ordinary LP (fast to solve) and gives four possible outcomes.
-#   The labels (a)-(d) and the abbreviations IFS / NFS / NFI are from in-class:
+#   At each node in the tree, we temporarily let undecided doses take any decimal value in
+#   [0, 1] and solve a fast linear program (LP relaxation).  Four things can happen (using the
+#   names and shorthand from in-class):
 #
-#     (a) some X[j] is fractional (like 0.37) and there may be room to improve
-#                                      -> pick the most fractional X[j] and BRANCH on it ("fathom").
-#     (b) the LP solution is all 0/1   -> IFS, an integer feasible solution: a real schedule, so it
-#                                         becomes the new incumbent (best so far), then BACKTRACK.
-#     (c) the LP is INFEASIBLE         -> NFS, no feasible solution: nothing in this branch can work.
-#     (d) the LP's value is no better than the incumbent
-#                                      -> NFI, no further improvement possible: prune the branch.
-#     After (b), (c) or (d) we BACKTRACK: go back up and explore the other subproblem.
+#     (a) some dose X[j] comes out as a fraction (like 0.37) and the branch still looks good
+#         enough to beat our best schedule -> pick the most fractional X[j] and SPLIT ("fathom" /
+#         branch) into two subproblems: one with X[j] = 0 and one with X[j] = 1.
+#     (b) all doses in the LP answer come out as 0 or 1 -> IFS (Integer Feasible Solution):
+#         a real schedule!  Save it if it beats our current best, then step back ("backtrack").
+#     (c) the LP has no valid solution at all -> NFS (No Feasible Solution): nothing below this
+#         node can work, so stop here and backtrack.
+#     (d) the LP's lowest possible cost is already worse than or equal to our best schedule so far
+#         -> NFI (No Further Improvement): no point searching deeper here, so cut it off and
+#         backtrack.
 #
-#   Our goal is to MINIMIZE the number of doses, so
-#   "bound" means a LOWER bound and (d) means "LP value >= incumbent".  Our variables are 0/1, so
-#   l_k = 0 and the two subproblems are X[j] = 1 and X[j] = 0.  As in-class, we branch on the
-#   variable with the LARGEST fractional part (lowest index on ties) and, with select="depth", visit
-#   the "x >= l+1" child (X[j] = 1) first and backtrack to X[j] = 0.  Setting
-#   use_ceil=False, warm_start=False, select="depth" gives exactly the method used in-class;
-#   show_tree=True prints the tree as a node diagram.
+#   Because we are minimising doses, a relaxation gives a LOWER bound, and case (d) triggers
+#   when that lower bound is >= our best schedule so far.  Setting use_ceil=False,
+#   warm_start=False, and select="depth" matches the basic procedure; turning on
+#   show_tree=True prints each step of the tree.
 #
-#   Differences from in-class: the LP at each node is solved by SciPy's HiGHS instead of by hand
-#   with the simplex / two-phase method.  Because the log transform makes every node a LINEAR
-#   program, pruning is valid and the answer is globally optimal (the lecture warns that for
-#   nonconvex problems a node could be pruned wrongly).
+#   Two extra speed-up tricks we added:
+#     * CEILING CUT: since you cannot give 20.06 doses, a lower bound of 20.06 means at least
+#       21 doses are needed.  Rounding up lets us cut off hopeless branches earlier.
+#     * WARM START : start with the quick heuristic schedule as our first best-so-far solution
+#       so pruning can start right away.
 #
-#   When no open nodes remain, the incumbent is PROVEN globally optimal.  The tree is explored
-#   only where it could still matter, which is why B&B is usually far faster than brute force.
-#
-#   Two extra tricks used below (NOT in the lectures - extensions we added):
-#     * CEILING CUT: P*(number of doses) can only be a whole number of doses, so a node whose LP
-#       bound is 20.06 can reach at best 21 doses.  We round the bound UP before comparing.
-#     * WARM START : we start from the heuristic schedule as the incumbent, so pruning (b) works
-#       from the very first node.
-#
-#   Node-selection rules (which open node to explore next):
-#     "best"  : best-first - always take the open node with the smallest LP bound
-#               (the most promising); needs a priority queue.
-#     "depth" : depth-first - keep diving into the most recently created node; finds a full
-#               schedule fast and uses little memory.  This is the rule taught in-class
-#               ("a depth-first search of the tree is more efficient than breadth-first").
+#   Order for picking the next waiting node:
+#     "best"  : best-first—always pick the waiting node with the smallest lower bound first.
+#     "depth" : depth-first—keep going down the newest branch first (more efficient than checking 
+#               level by level / breadth-first).
 # -----------------------------------------------------------------------------------------
 def _build_lp(K, p):
-    """Build the pieces of the LP relaxation (they are the same at every node; only the BOUNDS
-    on X change from node to node).  Variables, in order:  [X[1..K], y[1..K]]  (2K variables).
+    """Build the linear equations and bounds used at every tree node.  Only the bounds on X
+    change from node to node.  Variables are ordered as: [X[1..K], y[1..K]] (2K total).
 
-        equality rows (one per period k):   y[k] - y[k-1] + lam*X[k] = ln A     (k >= 2)
-                                            y[1]          + lam*X[1] = ln S0
-        objective:  minimise  X[1] + ... + X[K]   (number of doses; multiply by P for cost)
-        bounds:     ln S_MIN <= y[k] <= ln S_TOL;     0 <= X[k] <= 1   (changed at each node)"""
+        equations per week k:   y[k] - y[k-1] + lam * X[k] = ln(A)   (for k >= 2)
+                                y[1]          + lam * X[1] = ln(S0)
+        objective:  minimise  X[1] + ... + X[K]  (number of doses; multiply by P for cost)
+        bounds:     ln(S_MIN) <= y[k] <= ln(S_TOL);   0 <= X[k] <= 1 (tightened at nodes)"""
     lam = -math.log(1 - p["RF"])
-    A_eq = lil_matrix((K, 2 * K))      # coefficient matrix of the equality constraints
-    b_eq = np.zeros(K)                 # right-hand sides
+    A_eq = lil_matrix((K, 2 * K))      # grid holding the left-hand side of each equation
+    b_eq = np.zeros(K)                 # right-hand side numbers for each equation
     for k in range(K):
-        A_eq[k, K + k] = 1             # coefficient of y[k]
-        A_eq[k, k] = lam               # coefficient of X[k]
+        A_eq[k, K + k] = 1             # multiplier on y[k]
+        A_eq[k, k] = lam               # multiplier on X[k]
         if k == 0:
-            b_eq[k] = math.log(p["S0"])           # y[1] + lam X[1] = ln S0
+            b_eq[k] = math.log(p["S0"])           # week 1 equation
         else:
-            A_eq[k, K + k - 1] = -1               # - y[k-1]
-            b_eq[k] = math.log(p["A"])            # ... = ln A
-    c = np.r_[np.ones(K), np.zeros(K)]            # cost vector: 1 per dose, 0 on the y variables
-    y_bounds = [(math.log(p["S_MIN"]), math.log(p["S_TOL"]))] * K   # size limits in log space
+            A_eq[k, K + k - 1] = -1               # multiplier on previous week's y[k-1]
+            b_eq[k] = math.log(p["A"])            # later weeks' growth equation
+    c = np.r_[np.ones(K), np.zeros(K)]            # cost per variable: 1 per dose X[k], 0 on y[k]
+    y_bounds = [(math.log(p["S_MIN"]), math.log(p["S_TOL"]))] * K   # safe size limits in log units
     return c, A_eq.tocsr(), b_eq, y_bounds
 
 
 def branch_and_bound(K, p=DEFAULT, use_ceil=True, warm_start=True, select="best",
                      node_limit=200000, time_limit=60.0, trace=False, show_tree=False):
-    """Solve the scheduling problem by LP-based branch-and-bound.
+    """Solve the dose-scheduling problem using LP-based branch-and-bound.
 
-    Options
-      use_ceil   : apply the ceiling cut (round LP bounds up to a whole number of doses).
-      warm_start : start with the 'dose only when forced' heuristic as the incumbent.
-      select     : "best" (best-first) or "depth" (depth-first) node selection.
-      node_limit / time_limit : safety stops; if hit, 'proved' is False (answer may be suboptimal).
-      show_tree  : if True, print one line per node in the style of a tree diagram
-                   (node number, decisions made, LP value, and IFS / NFS / NFI / branch).
-                   Meant for small K with select="depth", use_ceil=False, warm_start=False.
-      trace      : if True, record the CONVERGENCE HISTORY (one row per node: incumbent, global
-                   lower bound, gap, ...) so we can plot how the search closes the gap.
+    Options:
+      use_ceil   : round lower bounds up to the next whole dose before pruning.
+      warm_start : start with the 'wait until forced' heuristic as the initial best schedule.
+      select     : "best" (lowest bound first) or "depth" (deepest/newest branch first).
+      node_limit / time_limit : safety caps; if hit, 'proved' is False because the search
+                                stopped early.
+      show_tree  : if True, print a readable line for each node visited (best for small K).
+      trace      : if True, save step-by-step history (best schedule, bound, gap) for plotting.
 
-    Returns a dict with the best schedule found, solver statistics and (optionally) the trace."""
+    Returns a dictionary with the best schedule, run stats, and optional trace history."""
     t0 = time.perf_counter()
     c, A_eq, b_eq, y_bounds = _build_lp(K, p)
 
-    # ---- the incumbent (best feasible schedule so far); +infinity = "none found yet" ----
+    # ---- best valid schedule found so far (infinity means none found yet) ----
     best, best_X = math.inf, None
     if warm_start:
         h = heuristic(K, p)
         if feasible(h, p):
-            best, best_X = sum(h), h            # the heuristic schedule is our first incumbent
+            best, best_X = sum(h), h            # use heuristic as our starting best schedule
 
-    # ---- bookkeeping for analysis (all optional, none of it changes the search) ----
-    nodes = 0                                    # number of nodes processed = number of LPs solved
-    n_infeasible = n_bound = n_integral = n_branched = 0     # why nodes ended (see outcomes a-d)
-    max_depth = 0                                # deepest level of the tree reached
-    max_open = 0                                 # largest number of nodes waiting at once (memory use)
-    root_bound = None                            # LP value at the root = the strongest simple lower bound
-    history = [] if trace else None              # convergence record
+    # ---- counters for tracking how the search behaves ----
+    nodes = 0                                    # total nodes visited (and LPs solved)
+    n_infeasible = n_bound = n_integral = n_branched = 0     # counts of each outcome (a)-(d)
+    max_depth = 0                                # deepest level reached in the tree
+    max_open = 0                                 # most waiting nodes in memory at one time
+    root_bound = None                            # LP lower bound at the top (root) node
+    history = [] if trace else None              # optional step-by-step log
 
-    # ---- the list of OPEN nodes (created but not yet explored) ----
-    # Each entry is (priority, counter, fixed, parent_bound):
-    #   fixed        : dict {k: value} of the doses already decided on the path from the root
-    #   parent_bound : LP value of the parent node = a valid lower bound for everything below it
-    #   priority     : what we sort by.  Best-first uses the parent's bound (smallest first);
-    #                  depth-first ignores it (it just takes the newest entry).
-    #   counter      : unique tie-breaker so Python never has to compare the dicts.
+    # ---- waiting list of nodes still to check ----
+    # Each item is (sort_key, tie_breaker, fixed_choices, parent_lp_bound):
+    #   fixed_choices  : dict {week_index: 0_or_1} locked in along the path from the root
+    #   parent_lp_bound: LP value from the parent node (still valid for its children)
+    #   sort_key       : used by best-first search; ignored by depth-first search
+    #   tie_breaker    : unique number so Python never tries to compare two dictionaries
     counter = 0
-    open_nodes = [(0.0, counter, {}, 0.0)]       # start with the ROOT (nothing fixed; bound 0 is trivially valid)
-    proved = True                                # becomes False if we stop early
+    open_nodes = [(0.0, counter, {}, 0.0)]       # start with root node (nothing fixed yet)
+    proved = True                                # stays True if we finish before time/node limits
 
     def global_lower_bound():
-        """Smallest lower bound over everything still unexplored (only used for the trace).
-        When nothing is left open, the incumbent itself is the bound => gap closes to zero."""
+        """Lowest possible cost across all waiting nodes (used for trace logging).
+        Once no waiting nodes remain, our best schedule itself is the lower bound (gap = 0)."""
         if not open_nodes:
             return best
-        m = min(e[3] for e in open_nodes)        # best (smallest) parent bound among open nodes
+        m = min(e[3] for e in open_nodes)        # smallest parent bound among waiting nodes
         if use_ceil:
             m = math.ceil(m - 1e-7)              # whole doses only
-        return min(m, best)                      # a lower bound can never exceed the incumbent
+        return min(m, best)                      # floor cannot go above current best schedule
 
     while open_nodes:
-        # ---- stop early if we ran out of budget (the answer is then NOT proven optimal) ----
+        # ---- stop early if we hit our node or time limit ----
         if nodes >= node_limit or time.perf_counter() - t0 > time_limit:
             proved = False
             break
 
-        # ---- pick the next node to explore ----
-        # best-first: heappop returns the entry with the smallest priority (most promising bound)
-        # depth-first: pop() returns the most recently appended entry (dive deeper)
+        # ---- pick the next waiting node to examine ----
         entry = heapq.heappop(open_nodes) if select == "best" else open_nodes.pop()
         fixed = entry[2]
         nodes += 1
         max_depth = max(max_depth, len(fixed))
 
-        # ---- build the variable bounds for THIS node ----
-        # decided doses get lower = upper = their value; undecided doses stay free in [0, 1]
+        # ---- set allowed ranges for X and y at this node ----
+        # locked-in doses have lower bound == upper bound; free doses stay in [0, 1]
         bnds = [(fixed[k], fixed[k]) if k in fixed else (0, 1) for k in range(K)] + y_bounds
 
-        # ---- solve the LP relaxation of this node ----
+        # ---- solve the relaxed LP at this node ----
         res = linprog(c, A_eq=A_eq, b_eq=b_eq, bounds=bnds, method="highs")
 
-        event = None                              # what happened at this node (for the trace)
+        event = None
         if res.status != 0:
-            # case (c), NFS: no solution even with fractional doses -> nothing below this node can be feasible
+            # case (c), NFS: even fractional doses cannot satisfy the rules -> stop this branch
             n_infeasible += 1
             event = "infeasible"
         else:
-            bound = res.fun                       # best possible number of doses in this branch (fractional)
+            bound = res.fun                       # fractional lower bound for this branch
             if root_bound is None:
-                root_bound = bound                # the first LP solved is the root relaxation
-            # Doses are whole numbers, so a branch with bound 20.06 cannot do better than 21.
+                root_bound = bound                # save first (root) LP value
+            # Round up if ceiling cut is on, since real dose counts are whole numbers
             lb = math.ceil(bound - 1e-7) if use_ceil else bound
             if lb >= best - 1e-9:
-                # case (d), NFI: this branch cannot beat the incumbent -> discard it ("prune by bound")
+                # case (d), NFI: this branch cannot beat our best schedule -> cut it off
                 n_bound += 1
                 event = "pruned_by_bound"
             else:
-                x = res.x[:K]                     # the LP's dose values (may be fractional)
-                frac = np.abs(x - np.rint(x))     # distance of each dose from the nearest whole number
-                j = int(np.argmax(frac))          # index of the MOST fractional dose
+                x = res.x[:K]                     # dose values from LP (may have fractions)
+                frac = np.abs(x - np.rint(x))     # how far each dose is from a whole number
+                j = int(np.argmax(frac))          # pick the dose with the biggest fraction
                 if frac[j] < 1e-6:
-                    # case (b), IFS: every dose is 0 or 1 (up to rounding): a genuine schedule
+                    # case (b), IFS: all doses are basically 0 or 1 -> valid integer schedule
                     n_integral += 1
                     event = "integral"
                     X = [int(round(v)) for v in x]
-                    # double-check in the ORIGINAL model, then keep it if it beats the incumbent
+                    # verify in the original model and save if it improves on current best
                     if feasible(X, p) and sum(X) < best:
                         best, best_X = sum(X), X
                 else:
-                    # case (a): branch on dose j: create two children, one with X[j]=0 and one with X[j]=1
-                    # (the loop order 0, then 1 means depth-first pops X[j]=1 first)
+                    # case (a): split into two child nodes, one with X[j] = 0 and one with X[j] = 1
+                    # (appending 0 then 1 means depth-first pops X[j] = 1 first)
                     n_branched += 1
                     event = "branched"
                     for val in (0, 1):
-                        child = dict(fixed)       # copy the parent's decisions ...
-                        child[j] = val            # ... and add the new one
+                        child = dict(fixed)
+                        child[j] = val
                         counter += 1
                         entry_new = (bound if select == "best" else 0.0, counter, child, bound)
                         if select == "best":
-                            heapq.heappush(open_nodes, entry_new)   # keep the queue sorted by bound
+                            heapq.heappush(open_nodes, entry_new)
                         else:
-                            open_nodes.append(entry_new)            # depth-first: newest last => popped first
+                            open_nodes.append(entry_new)
         max_open = max(max_open, len(open_nodes))
 
-        # ---- tree printout (optional) ----
+        # ---- optional tree printout ----
         if show_tree:
             label = {"infeasible": "NFS (no feasible solution): fathom",
                      "pruned_by_bound": "NFI (no further improvement): fathom",
@@ -317,7 +310,7 @@ def branch_and_bound(K, p=DEFAULT, use_ceil=True, warm_start=True, select="best"
             val = "" if res.status != 0 else "  f=%.3f" % res.fun
             print("%snode %d {%s}%s  -> %s" % ("  " * len(fixed), nodes, decided, val, label))
 
-        # ---- convergence record: one row per node ----
+        # ---- optional step-by-step trace ----
         if trace:
             lbg = global_lower_bound()
             history.append(dict(node=nodes, time=time.perf_counter() - t0, depth=len(fixed),
@@ -335,66 +328,64 @@ def branch_and_bound(K, p=DEFAULT, use_ceil=True, warm_start=True, select="best"
 
 
 # =========================================================================================
-# PART 3.  DYNAMIC PROGRAMMING (BACKWARD BELLMAN RECURSION)
+# PART 3.  BACKWARD DYNAMIC PROGRAMMING
 # =========================================================================================
 #
-# THE IDEA (read this first)
-#   Dynamic programming solves a problem made of STAGES by building the answer stage by stage,
-#   reusing partial answers instead of recomputing them.  It works when the problem has
-#   "optimal substructure": what you should do from now on depends only on a small summary of
-#   the past (the STATE), not on the whole history.
+# HOW IT WORKS
+#   Dynamic programming breaks a multi-step problem into stages and saves answers to smaller
+#   subproblems so we do not repeat work.  It applies when the best move from now on only
+#   needs a compact summary of the current situation ("state"), not the whole past history.
 #
-#   Our problem: stages are the periods k = 1..K.  From the log formula
-#       y[k] = ln S0 + (k-1) ln A - lam * n   (n = doses given so far)
-#   the tumour size after period k is fixed once we know (k, n).  So the STATE is the pair
-#   (k, n_prev) - we do not need to remember WHICH weeks the doses were given.
+#   Here, each week k = 1..K is a stage.  From our log formula:
+#       y[k] = ln(S0) + (k - 1) * ln(A) - lam * n
+#   once we know week k and how many doses n_prev were given BEFORE week k, the tumour size
+#   is fixed.  So (k, n_prev) is a valid Markovian state.
 #
-#   Mapping to the stagecoach problem from class:
-#     stage n            <->  period k = 1..K                (the stagecoach has 4 stages, we have K)
-#     state s            <->  n_prev = doses given BEFORE period k.  Together with k it fixes the tumour
-#                             size S0*A^(k-1)*(1-RF)^n_prev, so the past matters only through (k, n_prev):
-#                             the MARKOVIAN property.
-#     decision x_n       <->  x = 0 (no dose) or 1 (dose) in period k
-#     immediate cost C   <->  x   (one dose; multiply by P for money)
-#     f_n(s, x_n)        <->  f_k(n_prev, x) = x + f*_{k+1}(n_prev + x)                Bellman's principle
-#     f*_n(s)            <->  f*_k(n_prev) = min over allowed x of f_k(n_prev, x)
-#     last stage         <->  f*_{K+1}(.) = 0                  nothing left to pay (f*_5(J) = 0)
-#     an impossible move <->  cost = infinity (the tumour would leave [S_MIN, S_TOL])
-#   The answer is f*_1(0) = the minimum number of doses from the initial tumour.
+#   How this maps to the stagecoach example:
+#     stage n            <->  week k = 1..K             (4 stages in the stagecoach; K here)
+#     state s            <->  n_prev = doses given before week k (fixes size along with k)
+#     decision x_n       <->  x = 0 (skip dose) or 1 (give dose) in week k
+#     step cost C        <->  x   (1 dose; multiply by P if talking in dollars)
+#     f_n(s, x_n)        <->  f_k(n_prev, x) = x + f*_{k+1}(n_prev + x)   (Bellman's rule)
+#     f*_n(s)            <->  f*_k(n_prev) = best of x=0 and x=1 (when allowed)
+#     after final week   <->  f*_{K+1}(.) = 0              (no future cost left after week K)
+#     invalid move       <->  cost = infinity             (tumour would leave [S_MIN, S_TOL])
+#   The answer we want is f*_1(0): fewest doses starting from week 1 with 0 prior doses.
 #
-#   Work needed: there are at most K*(K+1)/2 states and each evaluates two choices (x in {0, 1}),
-#   so the cost grows like K^2 - tiny compared with the 2^K schedules brute force would examine.
-#   Unlike branch-and-bound, DP does not search a tree and never needs an LP: it fills in
-#   stage tables backward and then walks forward along the optimal policy x*_k(s).
+#   Why it is fast: there are at most K*(K+1)/2 states and each checks two choices (0 or 1),
+#   so work grows like K^2 instead of 2^K.  We fill tables backward from week K to week 1,
+#   then walk forward using the best choice best_x at each step to read out the schedule[cite: 1, 10].
 # -----------------------------------------------------------------------------------------
 def dp_backward(K, p=DEFAULT, verbose=False):
-    """Backward-recursion DP (Bellman recursion and stage tables).
-    verbose=True prints one table per stage:  s | x=0 | x=1 | f*(s) | x*
-    exactly like the stagecoach tables in class ("0 or 1" marks a tie between two optimal choices).
+    """Backward dynamic programming solver matching Bellman rule and tables.
+    Set verbose=True to print stage tables (s | x=0 | x=1 | f*(s) | x*), where "0 or 1"
+    means both choices tie for the best future cost.
     Returns dict(doses, X, time, states)."""
     t0 = time.perf_counter()
     lam, lnA, lnS0 = -math.log(1 - p["RF"]), math.log(p["A"]), math.log(p["S0"])
     zL, zU = math.log(p["S_MIN"]) - 1e-12, math.log(p["S_TOL"]) + 1e-12
 
     def ok(k, n):
-        """Is the size after dosing in period k (1-based) inside [S_MIN, S_TOL] when n doses were given in total?"""
+        """Return True if size after week k's dosing stays inside [S_MIN, S_TOL] with n total
+        doses given up through week k."""
         return zL <= lnS0 + (k - 1) * lnA - lam * n <= zU
 
     INF = math.inf
-    f = [[INF] * (K + 2) for _ in range(K + 2)]        # f[k][n_prev]: best cost-to-go from stage k
-    best_x = [[None] * (K + 2) for _ in range(K + 2)]  # x*_k(n_prev): the optimal decision at that state
+    f = [[INF] * (K + 2) for _ in range(K + 2)]        # f[k][n_prev]: lowest doses from week k on
+    best_x = [[None] * (K + 2) for _ in range(K + 2)]  # best_x[k][n_prev]: best choice (0 or 1)
     for n in range(K + 1):
-        f[K + 1][n] = 0.0                              # terminal condition f*_{K+1} = 0
+        f[K + 1][n] = 0.0                              # zero cost remaining after the last week
     tables = {}
     states = 0
-    for k in range(K, 0, -1):                          # BACKWARD: stage K first, stage 1 last
+    for k in range(K, 0, -1):                          # work backward: last week K down to week 1
         rows = []
-        for n in range(0, k):                          # at most k-1 doses can precede period k
+        for n in range(0, k):                          # at most k-1 doses can happen before week k
             if k > 1 and not ok(k - 1, n):
-                continue                               # this state cannot occur: limits already violated
+                continue                               # skip states already outside safe bounds
             states += 1
-            opts = [x + f[k + 1][n + x] if ok(k, n + x) else INF for x in (0, 1)]   # immediate + future cost
+            opts = [x + f[k + 1][n + x] if ok(k, n + x) else INF for x in (0, 1)]   # step + future
             f[k][n] = min(opts)
+            # prefer x=0 on ties so doses are delayed as late as possible
             best_x[k][n] = None if f[k][n] == INF else (0 if opts[0] <= opts[1] else 1)
             tie = opts[0] == opts[1] != INF
             rows.append((n, opts[0], opts[1], f[k][n], "0 or 1" if tie else best_x[k][n]))
@@ -408,7 +399,7 @@ def dp_backward(K, p=DEFAULT, verbose=False):
                 print("  %16d | %s | %s | %7s | %s" % (n, fmt(a0), fmt(a1), "inf" if fs == INF else int(fs), xs))
     if f[1][0] == INF:
         return dict(doses=None, X=None, time=time.perf_counter() - t0, states=states)
-    X, n = [], 0                                       # walk FORWARD through the optimal policy
+    X, n = [], 0                                       # walk forward from week 1 to build schedule
     for k in range(1, K + 1):
         x = best_x[k][n]
         X.append(x)
@@ -417,24 +408,22 @@ def dp_backward(K, p=DEFAULT, verbose=False):
 
 
 def dp_count_optimal(K, p=DEFAULT):
-    """Count HOW MANY different schedules attain the optimum (global optima are not unique).
-    Counts the number of ways to reach each cumulative dose count n at the final stage K:
-        ways[n] = allowed(k, n) * ( ways[n] + ways[n-1] ).
-    Python integers (dtype=object) are used so large counts never overflow."""
+    """Count how many different schedules achieve the minimum possible dose count (there can
+    be more than one optimal schedule).  Uses Python big integers so counts never overflow."""
     lam = -math.log(1 - p["RF"]); lnA = math.log(p["A"]); lnS0 = math.log(p["S0"])
     zL, zU = math.log(p["S_MIN"]) - 1e-12, math.log(p["S_TOL"]) + 1e-12
     n_idx = np.arange(K + 1)
     allowed = lambda k: (lnS0 + k * lnA - lam * n_idx >= zL) & (lnS0 + k * lnA - lam * n_idx <= zU)
     ways = np.zeros(K + 1, dtype=object)
     ok0 = allowed(0)
-    ways[0] = 1 if ok0[0] else 0                   # one way: no dose in period 1
-    ways[1] = 1 if ok0[1] else 0                   # one way: dose in period 1
+    ways[0] = 1 if ok0[0] else 0                   # 1 way with 0 doses in week 1
+    ways[1] = 1 if ok0[1] else 0                   # 1 way with 1 dose in week 1
     for k in range(1, K):
-        new = ways.copy()                          # ways to arrive with no dose in period k
-        new[1:] = new[1:] + ways[:-1]              # plus ways to arrive with a dose in period k
+        new = ways.copy()                          # ways reaching each count with no dose this week
+        new[1:] = new[1:] + ways[:-1]              # add ways reaching each count with a dose this week
         ok = allowed(k)
         ways = np.array([w if o else 0 for w, o in zip(new, ok)], dtype=object)
-    for n in range(K + 1):                         # the smallest n that has at least one way is the optimum
+    for n in range(K + 1):                         # first dose count with >0 ways is the minimum
         if ways[n] > 0:
             return n, int(ways[n])
     return None, 0

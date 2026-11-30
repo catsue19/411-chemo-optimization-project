@@ -1,42 +1,47 @@
 """
 ===========================================================================================
- run_project.py - the main experiment driver
+ run_project.py - main script that runs our project experiments
 ===========================================================================================
-Runs four experiments and writes their results to results/ :
-  1. VALIDATION   : every solver is compared with brute force for K = 2..18 (a correctness check).
-  2. SCALABILITY  : how solve time and B&B node count grow with the horizon K (the course's
-                    "scalability analysis"), for our backward DP, three B&B variants and two
-                    HiGHS MILPs.
-  3. PARETO       : the trade-off between number of doses and the tumour-size limit S_TOL, found
-                    by the "epsilon-constraint" method (fix one objective as a constraint, optimise
-                    the other, repeat for many values).
-  4. SCHEDULES    : the headline optimal schedules for K = 8 (hand-checkable) and K = 52 (paper).
+Runs four experiments and saves the output files into results :
+  1. VALIDATION   : checks that our solvers match brute force for K = 2..18.
+  2. SCALABILITY  : measures runtime, nodes, and states as horizon K grows from 4 to 300,
+                    comparing our backward DP, three B&B setups, and two HiGHS MILP models.
+  3. PARETO       : maps out the trade-off between dose count (cost) and max allowed tumour
+                    size S_TOL for a 52-week horizon (epsilon-constraint method).
+  4. SCHEDULES    : saves full week-by-week schedules and tumour sizes for K = 8 and K = 52.
 
-Usage:  python3 run_project.py      (takes a few minutes; variant A hits its time limit)
-Output: validation_bruteforce.csv, scalability.csv, pareto_doses_vs_tumour_cap.csv, schedules.json
+Run with:  python3 run_project.py  (takes a few minutes since unpruned runs hit time limits)
+Saved files: validation_bruteforce.csv, scalability.csv, pareto_doses_vs_tumour_cap.csv,
+             schedules.json
 
-B&B VARIANTS (see bnb_dp.py for the algorithm)
-  A  best-first, NO ceiling cut, cold start  : the plain textbook method  (slow)
-  B  depth-first, ceiling cut, cold start    : the cut alone helps a lot
-  C  best-first, ceiling cut, warm start     : heuristic incumbent + cut -> proof at the root node
+B&B SETUPS TESTED (see bnb_dp.py for details):
+  A  best-first, NO ceiling cut, cold start  : plain textbook style (slowest)
+  B  depth-first, ceiling cut, cold start    : ceiling cut alone speeds things up a lot
+  C  best-first, ceiling cut, warm start     : heuristic starting guess + cut -> proves best
+                                               answer right at the root node[cite: 1, 3]
 ===========================================================================================
 """
-import json, os, statistics, sys, time, itertools
+import itertools
+import json
+import os
+import statistics
+import sys
+import time
 import numpy as np
 import pandas as pd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from bnb_dp import DEFAULT, branch_and_bound, dp_backward, feasible, heuristic, simulate
-import exponential as paper      # paper-style big-M MILP + log MILP (HiGHS) from the Level 1 script
+import exponential as paper      # comparison MILP models (Big-M and log) using HiGHS
 
 OUT = os.path.join(HERE, "results")
 os.makedirs(OUT, exist_ok=True)
 
 
 def med(fn, reps=15):
-    """Median wall-clock time of fn() over `reps` runs.  Very fast functions (the DP takes microseconds)
-    are noisy, so we repeat them and take the median, which ignores the occasional slow outlier."""
+    """Run fn() `reps` times and return the median time.  Taking the median avoids one-off
+    computer slowdowns when measuring fast runs."""
     ts = []
     for _ in range(reps):
         t0 = time.perf_counter()
@@ -45,14 +50,16 @@ def med(fn, reps=15):
     return statistics.median(ts)
 
 
-# ---------------------------------------------------------------- 1. validation vs brute force
+# ---------------------------------------------------------------- 1. check answers vs brute force
 def brute(K):
-    """Exhaustive search over all 2^K schedules: slow but obviously correct -> ground truth."""
+    """Try every single one of the 2^K possible 0/1 schedules to find the true minimum doses.
+    Slow for big K, so we only use it to double-check small cases."""
     best = None
     for X in itertools.product([0, 1], repeat=K):
         if (best is None or sum(X) < best) and feasible(X):
             best = sum(X)
     return best
+
 
 val = []
 for K in range(2, 19):
@@ -63,12 +70,12 @@ for K in range(2, 19):
     val.append(row)
 val = pd.DataFrame(val)
 val.to_csv(os.path.join(OUT, "validation_bruteforce.csv"), index=False)
-# If every method finds the same number of doses, each row has exactly 1 distinct value.
+# Make sure all methods report the exact same dose count for every K in 2..18
 assert (val.drop(columns="K").nunique(axis=1) == 1).all(), "solvers disagree"
 print("validation: all solvers agree with brute force for K = 2..18")
 
-# ---------------------------------------------------------------- 2. scalability + ablation
-# 'Ablation' = switch features of B&B on/off one at a time to see what each contributes.
+# ---------------------------------------------------------------- 2. scalability & feature check
+# Testing with features turned off/on ("ablation") shows how much each trick helps[cite: 3].
 Ks = [4, 8, 12, 16, 20, 24, 28, 32, 40, 52, 75, 100, 150, 200, 300]
 rows = []
 for K in Ks:
@@ -80,14 +87,14 @@ for K in Ks:
     for name, kw in [("A_best_nocut_cold", dict(use_ceil=False, warm_start=False, select="best", time_limit=20)),
                      ("B_depth_ceil_cold", dict(use_ceil=True, warm_start=False, select="depth", time_limit=60)),
                      ("C_best_ceil_warm", dict(use_ceil=True, warm_start=True, select="best", time_limit=60))]:
-        if name.startswith("A") and K > 52:          # variant A already hits its 20 s limit from K = 16
+        if name.startswith("A") and K > 52:          # setup A already hits its 20 s cap early
             continue
         res = branch_and_bound(K, **kw)
         r[name + "_time"] = res["time"]
         r["%s_nodes" % name] = res["nodes"]
         r[name + "_proved"] = res["proved"]
         r[name + "_doses"] = res["doses"]
-    if K <= 28:                                       # big-M model: hopeless beyond ~K=28 (20 s limit)
+    if K <= 28:                                       # Big-M MILP gets too slow past ~K=28
         res, t = paper.milp_bigM(K, time_limit=20)
         r["bigM_time"] = t
         r["bigM_proved"] = (res.status == 0)
@@ -98,24 +105,24 @@ for K in Ks:
     rows.append(r)
     print("K=%d done" % K, flush=True)
 sc = pd.DataFrame(rows)
-sc.to_csv(os.path.join(OUT, "scalability.csv"), index=False)
-# consistency: every solver that finished must report the DP optimum (the DP is exact)
+sc.to_csv(os.path.join(OUT, "scalability_level1.csv"), index=False)
+# Check that every solver that finished matches the exact DP optimum
 for col in [c for c in sc.columns if c.endswith("_doses") and c != "doses"]:
     ok = sc[col].isna() | (sc[col] == sc["doses"])
     print("agree with DP:", col, bool(ok.all()))
 print(sc.round(4).to_string())
 
-# ---------------------------------------------------------------- 3. epsilon-constraint Pareto: doses vs max tumour size
-# Two competing goals: few doses (cost, side effects) vs a small maximum tumour.  For each cap S_TOL we
-# find the minimum number of doses -> one point of the Pareto front.  Geometric spacing covers many scales.
+# ---------------------------------------------------------------- 3. trade-off between doses and tumour cap
+# Lower tumour caps S_TOL protect the patient more, but can require more doses (higher cost).
+# We test many S_TOL values at K = 52 to trace that trade-off curve (Pareto front)[cite: 3, 6].
 K = 52
 par = []
 for s_tol in np.unique(np.round(np.geomspace(40, 4000, 90))):
-    p = dict(DEFAULT, S_TOL=float(s_tol))              # same parameters but a different cap
+    p = dict(DEFAULT, S_TOL=float(s_tol))              # copy defaults and swap in new S_TOL cap
     d = dp_backward(K, p)
     b = branch_and_bound(K, p)
     if d["X"] is not None:
-        assert feasible(d["X"], p)                    # re-check in the original nonlinear model
+        assert feasible(d["X"], p)                    # double-check schedule in original model
     par.append(dict(S_TOL=float(s_tol),
                     doses=d["doses"],
                     cost=None if d["doses"] is None else DEFAULT["P"] * d["doses"],
@@ -125,7 +132,7 @@ par = pd.DataFrame(par)
 par.to_csv(os.path.join(OUT, "pareto_doses_vs_tumour_cap.csv"), index=False)
 print(par.to_string())
 
-# ---------------------------------------------------------------- 4. headline schedule K = 52 and hand example K = 8
+# ---------------------------------------------------------------- 4. sample schedules for K = 8 and K = 52
 sched = {}
 for K in (8, 52):
     d = dp_backward(K)
