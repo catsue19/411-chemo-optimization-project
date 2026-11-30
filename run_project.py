@@ -1,8 +1,8 @@
 """
 ===========================================================================================
- run_level1_project.py - the main experiment driver
+ run_project.py - the main experiment driver
 ===========================================================================================
-Runs four experiments and writes their results to results/level1/ :
+Runs four experiments and writes their results to results/ :
   1. VALIDATION   : every solver is compared with brute force for K = 2..18 (a correctness check).
   2. SCALABILITY  : how solve time and B&B node count grow with the horizon K (the course's
                     "scalability analysis"), for our backward DP, three B&B variants and two
@@ -12,8 +12,8 @@ Runs four experiments and writes their results to results/level1/ :
                     the other, repeat for many values).
   4. SCHEDULES    : the headline optimal schedules for K = 8 (hand-checkable) and K = 52 (paper).
 
-Usage:  python3 run_level1_project.py      (takes a few minutes; variant A hits its time limit)
-Output: validation_bruteforce.csv, scalability_level1.csv, pareto_doses_vs_tumour_cap.csv, schedules.json
+Usage:  python3 run_project.py      (takes a few minutes; variant A hits its time limit)
+Output: validation_bruteforce.csv, scalability.csv, pareto_doses_vs_tumour_cap.csv, schedules.json
 
 B&B VARIANTS (see bnb_dp.py for the algorithm)
   A  best-first, NO ceiling cut, cold start  : the plain textbook method  (slow)
@@ -28,9 +28,9 @@ import pandas as pd
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from bnb_dp import DEFAULT, branch_and_bound, dp_backward, feasible, heuristic, simulate
-import level1_exponential as paper      # paper-style big-M MILP + log MILP (HiGHS) from the Level 1 script
+import exponential as paper      # paper-style big-M MILP + log MILP (HiGHS) from the Level 1 script
 
-OUT = os.path.join(HERE, "results", "level1")
+OUT = os.path.join(HERE, "results")
 os.makedirs(OUT, exist_ok=True)
 
 
@@ -98,7 +98,7 @@ for K in Ks:
     rows.append(r)
     print("K=%d done" % K, flush=True)
 sc = pd.DataFrame(rows)
-sc.to_csv(os.path.join(OUT, "scalability_level1.csv"), index=False)
+sc.to_csv(os.path.join(OUT, "scalability.csv"), index=False)
 # consistency: every solver that finished must report the DP optimum (the DP is exact)
 for col in [c for c in sc.columns if c.endswith("_doses") and c != "doses"]:
     ok = sc[col].isna() | (sc[col] == sc["doses"])
