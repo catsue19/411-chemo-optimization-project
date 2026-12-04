@@ -5,7 +5,8 @@
 Runs four experiments and saves the output files into results/ :
   1. VALIDATION   : checks that our solvers match brute force for K = 2..18.
   2. SCALABILITY  : measures runtime, nodes, and states as horizon K grows from 4 to 300,
-                    comparing our backward DP, three B&B setups, and two HiGHS MILP models.
+                    comparing our backward dynamic programming (DP) and three branch-and-bound
+                    (B&B) setups.
   3. PARETO       : maps out the trade-off between dose count (cost) and max allowed tumour
                     size S_TOL for a 52-week horizon (epsilon-constraint method).
   4. SCHEDULES    : saves full week-by-week schedules and tumour sizes for K = 8 and K = 52.
