@@ -99,17 +99,30 @@ if have("schedules.json"):
     S = s52["S_after_dosing"]
     K = len(S)
     dose_wks = s52["weeks_with_dose"]
+    # Paper's model: G_k = A * S_(k-1) (growth, G_1 = S0), then S_k = G_k * (1 - RF * X_k).
+    # Draw each week as growth up to G_k, then a vertical drop to S_k on dose weeks,
+    # so the 60% cut (G_k -> 0.4 G_k) is visible instead of the net week-to-week change.
+    S0, A = s52["S_untreated"][0], s52["S_untreated"][1] / s52["S_untreated"][0]
+    G = [S0] + [A * v for v in S[:-1]]
+    xs, ys = [1], [G[0]]
+    for k in range(1, K + 1):
+        if k > 1:
+            xs.append(k); ys.append(G[k - 1])          # grow during the week
+        xs.append(k); ys.append(S[k - 1])              # dose (vertical drop) or stay
     fig, ax = plt.subplots(figsize=(12, 5.6))
-    ax.plot(range(1, K + 1), S, "-", color=BLUE, lw=2, label="Tumour size after dosing")
+    ax.plot(xs, ys, "-", color=BLUE, lw=2, label="Tumour size")
+    ax.plot(dose_wks, [G[w - 1] for w in dose_wks], "o", color=BLUE, mfc="white", ms=6,
+            label="Before dose, G (grows ×1.5 per week)")
     ax.plot(dose_wks, [S[w - 1] for w in dose_wks], "v", color=ORANGE, ms=9,
-            label="Dose given (%d doses)" % s52["doses"])
+            label="After dose, S = 0.4 G (60%% removed), %d doses" % s52["doses"])
     limits(ax)
-    ax.text(K + 1.5, S_TOL, "500 cap", color=RED, va="center", fontsize=14)
+    ax.text(K + 1.5, S_TOL, "500 cap on S", color=RED, va="center", fontsize=14)
     ax.text(K + 1.5, S_MIN, "10 floor", color=GREY, va="center", fontsize=14)
-    ax.set(title="Optimal plan: %d doses (cost %d) keep the tumour within limits all %d weeks"
-                 % (s52["doses"], s52["cost"], K),
-           xlabel="Week", ylabel="Tumour size (model units, approx. g)", xlim=(0, K + 1), ylim=(0, S_TOL * 1.12))
-    ax.legend(loc="upper left", frameon=False, ncol=2)
+    ax.set(title="Optimal plan: %d doses (cost %d); every post-dose size stays within 10 to 500"
+                 % (s52["doses"], s52["cost"]),
+           xlabel="Week", ylabel="Tumour size (model units, approx. g)",
+           xlim=(0, K + 1), ylim=(0, max(G) * 1.22))
+    ax.legend(loc="upper left", frameon=False, ncol=2, fontsize=12)
     save(fig, "fig2_optimal_52wk.png")
 
 # ---------------------------------------------------------------- scalability.csv figures

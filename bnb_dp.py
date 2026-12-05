@@ -1,7 +1,7 @@
 """
 ===========================================================================================
  bnb_dp.py  -  Chemotherapy dose scheduling: OUR OWN SOLVERS
- Backward Dynamic Programming (DP)  and  LP-based Branch-and-Bound (B&B)
+ Backward Dynamic Programming (DP)  and  LP-based Branch-and-Bound (BBM)
 ===========================================================================================
 
 THE PROBLEM
