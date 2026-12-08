@@ -5,7 +5,7 @@ scalability.csv                 runtime, nodes and states for K up to 300
 pareto_doses_vs_tumour_cap.csv  doses needed as the tumour cap S_TOL changes (K = 52)
 schedules.json                  week-by-week schedules for K = 8 and K = 52
 
-Unproven B&B runs stop at their time cap, so a full run takes a few minutes. Timings depend
+Unproven BBM runs stop at their time cap, so a full run takes a few minutes. Timings depend
 on the machine; doses and node counts do not.
 """
 import itertools
@@ -19,7 +19,7 @@ import pandas as pd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from bnb_dp import DEFAULT, branch_and_bound, dp_backward, feasible, heuristic, simulate
+from bbm_dp import DEFAULT, branch_and_bound, dp_backward, feasible, heuristic, simulate
 
 OUT = os.path.join(HERE, "results")
 os.makedirs(OUT, exist_ok=True)
@@ -46,14 +46,14 @@ def brute(K):
 
 # validation against brute force, K = 2..18
 val = pd.DataFrame([dict(K=K, brute=brute(K), dp=dp_backward(K)["doses"],
-                         bnb_warm=branch_and_bound(K)["doses"],
-                         bnb_cold=branch_and_bound(K, warm_start=False, select="depth")["doses"],
+                         bbm_warm=branch_and_bound(K)["doses"],
+                         bbm_cold=branch_and_bound(K, warm_start=False, select="depth")["doses"],
                          heuristic=sum(heuristic(K)))
                     for K in range(2, 19)])
 val.to_csv(os.path.join(OUT, "validation_bruteforce.csv"), index=False)
 assert (val.drop(columns="K").nunique(axis=1) == 1).all(), "solvers disagree"
 
-# scalability: DP vs the three B&B setups (A, B, C as defined in bnb_dp.branch_and_bound)
+# scalability: DP vs the three BBM setups (A, B, C as defined in bbm_dp.branch_and_bound)
 setups = [("A_best_nocut_cold", dict(use_ceil=False, warm_start=False, select="best", time_limit=20)),
           ("B_depth_ceil_cold", dict(use_ceil=True, warm_start=False, select="depth", time_limit=60)),
           ("C_best_ceil_warm", dict(use_ceil=True, warm_start=True, select="best", time_limit=60))]
@@ -86,7 +86,7 @@ for s_tol in np.unique(np.round(np.geomspace(40, 4000, 90))):
         assert feasible(d["X"], p)   # recheck in the original model
     par.append(dict(S_TOL=float(s_tol), doses=d["doses"],
                     cost=None if d["doses"] is None else DEFAULT["P"] * d["doses"],
-                    bnb_doses=b["doses"],
+                    bbm_doses=b["doses"],
                     max_S=None if d["X"] is None else float(simulate(d["X"], p).max())))
 pd.DataFrame(par).to_csv(os.path.join(OUT, "pareto_doses_vs_tumour_cap.csv"), index=False)
 

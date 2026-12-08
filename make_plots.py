@@ -1,9 +1,9 @@
-"""Makes the slide/report figures from the files written by run_project.py (run that first).
+"""Makes the figures from the files written by run_project.py (run that first).
 
 fig1_untreated   untreated tumour vs the 500 limit and the lethal size
 fig2_optimal_52wk  the 21-dose optimal schedule
 fig3_runtime     runtime vs horizon K
-fig4_nodes       B&B nodes vs K, with DP states for scale
+fig4_nodes       BBM nodes vs K, with DP states for scale
 fig5_pareto      minimum doses vs tumour cap S_TOL
 A figure is skipped if its input file is missing.
 """
@@ -94,9 +94,9 @@ if have("schedules.json"):
     ax.legend(loc="upper left", frameon=False, ncol=2, fontsize=12)
     save(fig, "fig2_optimal_52wk.png")
 
-SETUPS = [("A_best_nocut_cold", "B&B A: best-first, no cut", RED, "s"),
-          ("B_depth_ceil_cold", "B&B B: depth-first + ceiling cut", ORANGE, "^"),
-          ("C_best_ceil_warm", "B&B C: cut + warm start", GREEN, "D")]
+SETUPS = [("A_best_nocut_cold", "BBM A: best-first, no cut", RED, "s"),
+          ("B_depth_ceil_cold", "BBM B: depth-first + ceiling cut", ORANGE, "^"),
+          ("C_best_ceil_warm", "BBM C: cut + warm start", GREEN, "D")]
 
 if have("scalability.csv"):
     sc = pd.read_csv(os.path.join(RES, "scalability.csv"))
@@ -114,7 +114,7 @@ if have("scalability.csv"):
             ax.plot(capped["K"], capped[key + "_time"], mk, ms=13, mfc="none", mec="black", mew=1.5)
     ax.set_yscale("log")
     ax.set(title="DP solves every horizon in well under a second",
-           xlabel="Planning horizon K (weeks)", ylabel="Runtime (s, log scale)")
+           xlabel="Treatment horizon K (weeks)", ylabel="Runtime (s, log scale)")
     ax.legend(frameon=False, loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=12)
     ax.text(1.02, 0.02, "outlined = stopped at time cap, not proven",
             transform=ax.transAxes, ha="left", fontsize=11, color=GREY, wrap=True)
@@ -129,7 +129,7 @@ if have("scalability.csv"):
     ax.plot(sc["K"], sc["dp_states"], "o--", color=BLUE, ms=6, label="DP states (for scale)")
     ax.set_yscale("log")
     ax.set(title="Ceiling cut and warm start shrink the search tree",
-           xlabel="Planning horizon K (weeks)", ylabel="Nodes / states (log scale)")
+           xlabel="Treatment horizon K (weeks)", ylabel="Nodes / states (log scale)")
     ax.legend(frameon=False, loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=12)
     save(fig, "fig4_nodes.png")
 
