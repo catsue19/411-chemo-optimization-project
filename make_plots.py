@@ -4,7 +4,6 @@ fig1_untreated   untreated tumour vs the 500 limit and the lethal size
 fig2_optimal_52wk  the 21-dose optimal schedule
 fig3_runtime     runtime vs horizon K
 fig4_nodes       BBM nodes vs K, with DP states for scale
-fig5_pareto      minimum doses vs tumour cap S_TOL
 A figure is skipped if its input file is missing.
 """
 import json
@@ -132,19 +131,3 @@ if have("scalability.csv"):
            xlabel="Treatment horizon K (weeks)", ylabel="Nodes / states (log scale)")
     ax.legend(frameon=False, loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=12)
     save(fig, "fig4_nodes.png")
-
-if have("pareto_doses_vs_tumour_cap.csv"):
-    par = pd.read_csv(os.path.join(RES, "pareto_doses_vs_tumour_cap.csv")).dropna(subset=["doses"])
-    fig, ax = plt.subplots()
-    ax.step(par["S_TOL"], par["doses"], where="post", color=BLUE)
-    ax.plot(par["S_TOL"], par["doses"], "o", color=BLUE, ms=4)
-    base = par.iloc[(par["S_TOL"] - S_TOL).abs().argmin()]
-    ax.plot(base["S_TOL"], base["doses"], "o", color=ORANGE, ms=12, zorder=5)
-    ax.annotate("paper's cap 500: %d doses" % base["doses"], xy=(base["S_TOL"], base["doses"]),
-                xytext=(base["S_TOL"] * 1.4, base["doses"] + 1.2), arrowprops=dict(arrowstyle="->"))
-    ax.set_xscale("log")
-    ax.set(title="Tighter tumour caps cost more doses (52 weeks)",
-           xlabel="Maximum allowed tumour size S_TOL (log scale)", ylabel="Minimum doses needed")
-    sec = ax.secondary_yaxis("right", functions=(lambda d: d * 10, lambda c: c / 10))
-    sec.set_ylabel("Cost (10 per dose)")
-    save(fig, "fig5_pareto.png")

@@ -2,7 +2,6 @@
 
 validation_bruteforce.csv       solvers vs exhaustive search, K = 2..18
 scalability.csv                 runtime, nodes and states for K up to 300
-pareto_doses_vs_tumour_cap.csv  doses needed as the tumour cap S_TOL changes (K = 52)
 schedules.json                  week-by-week schedules for K = 8 and K = 52
 
 Unproven BBM runs stop at their time cap, so a full run takes a few minutes. Timings depend
@@ -74,21 +73,6 @@ sc = pd.DataFrame(rows)
 sc.to_csv(os.path.join(OUT, "scalability.csv"), index=False)
 for col in [c for c in sc.columns if c.endswith("_doses") and c != "doses"]:
     assert (sc[col].isna() | (sc[col] == sc["doses"])).all(), col
-
-# doses vs tumour cap at K = 52 (epsilon-constraint: vary S_TOL, minimise doses)
-K = 52
-par = []
-for s_tol in np.unique(np.round(np.geomspace(40, 4000, 90))):
-    p = dict(DEFAULT, S_TOL=float(s_tol))
-    d = dp_backward(K, p)
-    b = branch_and_bound(K, p)
-    if d["X"] is not None:
-        assert feasible(d["X"], p)   # recheck in the original model
-    par.append(dict(S_TOL=float(s_tol), doses=d["doses"],
-                    cost=None if d["doses"] is None else DEFAULT["P"] * d["doses"],
-                    bbm_doses=b["doses"],
-                    max_S=None if d["X"] is None else float(simulate(d["X"], p).max())))
-pd.DataFrame(par).to_csv(os.path.join(OUT, "pareto_doses_vs_tumour_cap.csv"), index=False)
 
 # example schedules
 sched = {}

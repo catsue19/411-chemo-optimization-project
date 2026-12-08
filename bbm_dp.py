@@ -188,8 +188,8 @@ def branch_and_bound(K, p=DEFAULT, use_ceil=True, warm_start=True, select="best"
 def dp_backward(K, p=DEFAULT, verbose=False):
     """Backward DP: stage = week k, state = doses given before week k (n_prev).
 
-    f_k(n_prev) = min over x in {0, 1} of x + f_{k+1}(n_prev + x), with f_{K+1} = 0 and moves
-    that leave [S_MIN, S_TOL] costing infinity. Only states inside the feasible corridor are
+    f_k(s, x) = x + f*_{k+1}(s + x) and f*_k(s) = min over x in {0, 1} of f_k(s, x),
+    with s = n_prev, f*_{K+1} = 0, and moves that leave [S_MIN, S_TOL] costing infinity. Only states inside the feasible corridor are
     visited, so there are roughly 4 per week, not K^2/2. verbose=True prints each stage table.
     Returns dict(doses, X, time, states); doses is None if no schedule exists.
     """
