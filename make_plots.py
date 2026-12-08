@@ -102,7 +102,6 @@ if have("scalability.csv"):
     sc = pd.read_csv(os.path.join(RES, "scalability.csv"))
 
     fig, ax = plt.subplots()
-    ax.plot(sc["K"], sc["dp_time"], "o-", color=BLUE, ms=7, label="Backward DP")
     for key, label, col, mk in SETUPS:
         if key + "_time" not in sc:
             continue
@@ -112,6 +111,7 @@ if have("scalability.csv"):
         capped = d[d[key + "_proved"].astype(str) == "False"]
         if len(capped):
             ax.plot(capped["K"], capped[key + "_time"], mk, ms=13, mfc="none", mec="black", mew=1.5)
+    ax.plot(sc["K"], sc["dp_time"], "o-", color=BLUE, ms=7, label="Backward DP")
     ax.set_yscale("log")
     ax.set(title="DP solves every horizon in well under a second",
            xlabel="Treatment horizon K (weeks)", ylabel="Runtime (s, log scale)")
