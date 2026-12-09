@@ -18,7 +18,7 @@ import pandas as pd
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from bbm_dp import DEFAULT, branch_and_bound, dp_backward, feasible, heuristic, simulate
+from bbm_dp import DEFAULT, branch_and_bound, dp_backward, feasible, heuristic, simulate, dp_count_optimal
 
 OUT = os.path.join(HERE, "results")
 os.makedirs(OUT, exist_ok=True)
@@ -84,3 +84,5 @@ for K in (8, 52):
                     S_after_dosing=[round(float(v), 2) for v in simulate(X)],
                     S_untreated=[round(float(v), 2) for v in simulate([0] * K)])
 json.dump(sched, open(os.path.join(OUT, "schedules.json"), "w"), indent=1)
+
+print("Num. of different schedule combos that reach optimal doses:", dp_count_optimal(52))
